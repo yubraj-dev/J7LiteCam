@@ -64,7 +64,7 @@ public final class MainActivity extends Activity {
             {1920, 1080},
             {1280, 720}
     };
-    private static final int[] BITRATES_MBPS = {17, 25, 30, 40};
+    private static final int[] BITRATES_MBPS = {17, 30, 40, 50, 70};
     private static final int[] PROC_MODES = {
             CameraMetadata.NOISE_REDUCTION_MODE_OFF,
             CameraMetadata.NOISE_REDUCTION_MODE_FAST,
@@ -126,7 +126,7 @@ public final class MainActivity extends Activity {
 
     // Video tuning state
     private int resIndex = 0;      // 1080p default
-    private int bitrateIndex = 2;  // 30 Mbps default (OMX.Exynos.AVC.Encoder max is 40 Mbps)
+    private int bitrateIndex = 2;  // 40 Mbps default (50M/70M also selectable; auto-fallback if rejected)
     private int nrModeIndex = 0;   // OFF default (no waxy smoothing)
     private int edgeModeIndex = 0; // OFF default (no halo sharpening)
     private int stabModeIndex = 1; // SOFT optical stabilizer ON by default
@@ -753,9 +753,6 @@ public final class MainActivity extends Activity {
         int w = RESOLUTIONS[resIndex][0];
         int h = RESOLUTIONS[resIndex][1];
         int bitrateBps = BITRATES_MBPS[bitrateIndex] * 1_000_000;
-        if (videoInfo != null && videoInfo.encoderBitrateRange != null) {
-            bitrateBps = Math.min(bitrateBps, videoInfo.encoderBitrateRange.getUpper());
-        }
         int effectiveDeg = getEffectiveOrientationDeg();
         int encRot = computeEncoderRotationDeg(effectiveDeg);
         int orientation = computeMuxerOrientationHint(effectiveDeg);

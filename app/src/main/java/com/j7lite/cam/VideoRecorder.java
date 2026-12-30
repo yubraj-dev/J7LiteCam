@@ -202,7 +202,7 @@ final class VideoRecorder {
     }
 
     private void configureVideoEncoder() throws IOException {
-        MediaFormat baseFormat = buildVideoFormat(true, true);
+        MediaFormat baseFormat = buildVideoFormat(videoBitrateBps, true, true);
         try {
             videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             videoEncoder.configure(baseFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
@@ -211,22 +211,30 @@ final class VideoRecorder {
             try {
                 // Retry without explicit High Profile (let Exynos MFC pick its optimal profile)
                 videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-                videoEncoder.configure(buildVideoFormat(false, true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                videoEncoder.configure(buildVideoFormat(videoBitrateBps, false, true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             } catch (IllegalArgumentException | MediaCodec.CodecException secondEx) {
                 safeReleaseCodec(videoEncoder);
-                // Final fallback: default profile and bitrate mode
-                videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-                videoEncoder.configure(buildVideoFormat(false, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                try {
+                    // Retry with default profile and bitrate mode
+                    videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                    videoEncoder.configure(buildVideoFormat(videoBitrateBps, false, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                } catch (IllegalArgumentException | MediaCodec.CodecException thirdEx) {
+                    safeReleaseCodec(videoEncoder);
+                    // Final fallback: cap to 40 Mbps if the Exynos MFC driver strictly rejects >40 Mbps
+                    int safeBitrate = Math.min(videoBitrateBps, 40_000_000);
+                    videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                    videoEncoder.configure(buildVideoFormat(safeBitrate, false, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                }
             }
         }
         inputSurface = videoEncoder.createInputSurface();
     }
 
-    private MediaFormat buildVideoFormat(boolean highProfile, boolean vbrMode) {
+    private MediaFormat buildVideoFormat(int bitrateBps, boolean highProfile, boolean vbrMode) {
         MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        format.setInteger(MediaFormat.KEY_BIT_RATE, videoBitrateBps);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, VIDEO_IFRAME_INTERVAL_SEC);
         if (vbrMode) {
