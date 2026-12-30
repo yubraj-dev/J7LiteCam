@@ -23,6 +23,7 @@ import android.os.SystemClock;
 import android.util.Range;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.OrientationEventListener;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -79,7 +80,9 @@ public final class MainActivity extends Activity {
             GlVideoPipeline.COLOR_FLAT,
             GlVideoPipeline.COLOR_LOG
     };
-    private static final int[] PREVIEW_ROTATIONS = {0, 90, 180, 270};
+    private static final int ASPECT_AUTO = 0;
+    private static final int ASPECT_16_9 = 1;
+    private static final int ASPECT_9_16 = 2;
 
     private SurfaceView previewSurface;
     private TextView statusText;
@@ -128,7 +131,9 @@ public final class MainActivity extends Activity {
     private int edgeModeIndex = 0; // OFF default (no halo sharpening)
     private int stabModeIndex = 1; // SOFT optical stabilizer ON by default
     private int colorModeIndex = 0; // STD default (tap top bar to switch FLAT / LOG)
-    private int rotIndex = 0;      // 0 deg default (fixes 90-deg sideways preview on SM-G610F)
+    private int aspectMode = ASPECT_AUTO; // Auto-detects 16:9 landscape vs 9:16 portrait via accelerometer
+    private volatile int deviceOrientDeg = 0; // Snapped to 0, 90, 180, 270
+    private OrientationEventListener orientationListener;
     private boolean aeLocked = false;
     private boolean afLocked = false;
     private int evIndex = 0;       // actual Camera2 EV compensation step index
@@ -239,19 +244,45 @@ public final class MainActivity extends Activity {
 
         glPipeline.setStabilizerMode(STAB_MODES[stabModeIndex]);
         glPipeline.setColorMode(COLOR_MODES[colorModeIndex]);
-        glPipeline.setPreviewRotation(PREVIEW_ROTATIONS[rotIndex]);
+        glPipeline.setPreviewRotation(0);
+
+        orientationListener = new OrientationEventListener(this) {
+            @Override
+            public void onOrientationChanged(int orientation) {
+                if (orientation == OrientationEventListener.ORIENTATION_UNKNOWN) {
+                    return;
+                }
+                int snapped;
+                if (orientation >= 315 || orientation < 45) {
+                    snapped = 0;
+                } else if (orientation < 135) {
+                    snapped = 90;
+                } else if (orientation < 225) {
+                    snapped = 180;
+                } else {
+                    snapped = 270;
+                }
+                if (snapped != deviceOrientDeg) {
+                    deviceOrientDeg = snapped;
+                    if (!isRecording) {
+                        uiHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                updateControlLabels();
+                            }
+                        });
+                    }
+                }
+            }
+        };
         glPipeline.setShiftListener(new GlVideoPipeline.ShiftListener() {
             @Override
             public void onStabilizerShift(final float shiftU, final float shiftV) {
                 if (isRecording || isTransitioning || glPipeline.getStabilizerMode() == OpticalStabilizer.MODE_OFF) {
                     return;
                 }
-                int deg = PREVIEW_ROTATIONS[rotIndex];
-                boolean isPortrait = (deg == 0 || deg == 180);
-                int refW = isPortrait ? RESOLUTIONS[resIndex][1] : RESOLUTIONS[resIndex][0];
-                int refH = isPortrait ? RESOLUTIONS[resIndex][0] : RESOLUTIONS[resIndex][1];
-                final int pxX = Math.round(shiftU * refW);
-                final int pxY = Math.round(shiftV * refH);
+                final int pxX = Math.round(shiftU * RESOLUTIONS[resIndex][1]);
+                final int pxY = Math.round(shiftV * RESOLUTIONS[resIndex][0]);
                 uiHandler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -294,11 +325,18 @@ public final class MainActivity extends Activity {
         rotButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                rotIndex = (rotIndex + 1) % PREVIEW_ROTATIONS.length;
-                int deg = PREVIEW_ROTATIONS[rotIndex];
-                glPipeline.setPreviewRotation(deg);
+                if (isRecording || isTransitioning) {
+                    return;
+                }
+                aspectMode = (aspectMode + 1) % 3;
                 updateControlLabels();
-                adjustPreviewAspect();
+                if (aspectMode == ASPECT_AUTO) {
+                    metricsText.setText("Export ratio: AUTO (turn phone sideways for 16:9)");
+                } else if (aspectMode == ASPECT_16_9) {
+                    metricsText.setText("Export ratio locked: 16:9 landscape");
+                } else {
+                    metricsText.setText("Export ratio locked: 9:16 portrait");
+                }
             }
         });
 
@@ -463,6 +501,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (orientationListener != null && orientationListener.canDetectOrientation()) {
+            orientationListener.enable();
+        }
         startBackgroundThread();
         if (hasCameraAndStoragePermissions()) {
             initGlAndOpenIfReady();
@@ -473,6 +514,9 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (orientationListener != null) {
+            orientationListener.disable();
+        }
         uiHandler.removeCallbacks(recTimerRunnable);
         closeCamera();
         stopBackgroundThread();
@@ -579,7 +623,7 @@ public final class MainActivity extends Activity {
 
             CameraCharacteristics chars = cameraManager.getCameraCharacteristics(cameraId);
             videoInfo = CameraVideoInfo.inspect(this, cameraId, chars);
-            glPipeline.setPreviewRotation(PREVIEW_ROTATIONS[rotIndex]);
+            glPipeline.setPreviewRotation(0);
 
             nrModeIndex = findPreferredModeIndex(true);
             edgeModeIndex = findPreferredModeIndex(false);
@@ -651,11 +695,9 @@ public final class MainActivity extends Activity {
         if (parentW <= 0 || parentH <= 0) {
             return;
         }
-        int deg = PREVIEW_ROTATIONS[rotIndex];
-        // On SM-G610F, SurfaceTexture delivers upright 9:16 portrait frames at 0/180 deg.
-        boolean isPortraitFrame = (deg == 0 || deg == 180);
-        int contentW = isPortraitFrame ? RESOLUTIONS[resIndex][1] : RESOLUTIONS[resIndex][0];
-        int contentH = isPortraitFrame ? RESOLUTIONS[resIndex][0] : RESOLUTIONS[resIndex][1];
+        // On SM-G610F, SurfaceTexture delivers upright 9:16 portrait preview at 0 deg.
+        int contentW = RESOLUTIONS[resIndex][1];
+        int contentH = RESOLUTIONS[resIndex][0];
         float scale = Math.min((float) parentW / contentW, (float) parentH / contentH);
         int targetW = Math.round(contentW * scale);
         int targetH = Math.round(contentH * scale);
@@ -711,9 +753,7 @@ public final class MainActivity extends Activity {
         int w = RESOLUTIONS[resIndex][0];
         int h = RESOLUTIONS[resIndex][1];
         int bitrateBps = BITRATES_MBPS[bitrateIndex] * 1_000_000;
-        // On SM-G610F GL SurfaceTexture -> MediaCodec path, sensor orientation + 180 (270 deg)
-        // saves portrait MP4 clips upright at 0 deg preview rotation.
-        int orientation = (computeVideoOrientation() + 180 + PREVIEW_ROTATIONS[rotIndex]) % 360;
+        int orientation = computeMuxerOrientationHint();
         boolean withAudio = hasAudioPermission();
 
         VideoRecorder newRecorder = new VideoRecorder(this, w, h, TARGET_FPS, bitrateBps, orientation, withAudio);
@@ -974,7 +1014,11 @@ public final class MainActivity extends Activity {
         nrButton.setText("NR:" + modeLabel(PROC_MODES[nrModeIndex]));
         edgeButton.setText("SH:" + modeLabel(PROC_MODES[edgeModeIndex]));
         stabButton.setText("STAB:" + glPipeline.getStabilizerLabel());
-        rotButton.setText(PREVIEW_ROTATIONS[rotIndex] + "°");
+        rotButton.setText(getAspectBadgeText());
+        int rotBg = (aspectMode == ASPECT_AUTO && isCurrentOrientationLandscape())
+                ? 0xCC00838F
+                : (aspectMode == ASPECT_16_9 ? 0xCC1565C0 : (aspectMode == ASPECT_9_16 ? 0xCC6A1B9A : 0x44FFFFFF));
+        rotButton.setBackgroundColor(rotBg);
         colorButton.setText(GlVideoPipeline.colorModeLabel(COLOR_MODES[colorModeIndex]));
         aeLockButton.setText(aeLocked ? "AE:LOCK" : "AE:AUTO");
         afLockButton.setText(afLocked ? "AF:LOCK" : "AF:CONT");
@@ -1016,25 +1060,37 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private int computeVideoOrientation() {
-        int sensorOrient = videoInfo != null ? videoInfo.sensorOrientation : 90;
-        int rotation = getWindowManager().getDefaultDisplay().getRotation();
-        int deviceDegrees = 0;
-        switch (rotation) {
-            case Surface.ROTATION_90:
-                deviceDegrees = 90;
-                break;
-            case Surface.ROTATION_180:
-                deviceDegrees = 180;
-                break;
-            case Surface.ROTATION_270:
-                deviceDegrees = 270;
-                break;
-            default:
-                deviceDegrees = 0;
-                break;
+    private boolean isCurrentOrientationLandscape() {
+        return deviceOrientDeg == 90 || deviceOrientDeg == 270;
+    }
+
+    private String getAspectBadgeText() {
+        if (aspectMode == ASPECT_16_9) {
+            return "16:9";
         }
-        return (sensorOrient - deviceDegrees + 360) % 360;
+        if (aspectMode == ASPECT_9_16) {
+            return "9:16";
+        }
+        return isCurrentOrientationLandscape() ? "A·16:9" : "A·9:16";
+    }
+
+    /**
+     * Maps physical accelerometer orientation to MediaMuxer orientationHint on SM-G610F GL path:
+     *   0 deg   (portrait upright)      -> 270 deg (plays upright 9:16)
+     *   90 deg  (landscape, left up)    ->   0 deg (plays upright 16:9)
+     *   180 deg (portrait upside-down)  ->  90 deg (plays upright 9:16)
+     *   270 deg (landscape, right up)   -> 180 deg (plays upright 16:9)
+     */
+    private int computeMuxerOrientationHint() {
+        int effectiveDeg;
+        if (aspectMode == ASPECT_16_9) {
+            effectiveDeg = (deviceOrientDeg == 90) ? 90 : 270;
+        } else if (aspectMode == ASPECT_9_16) {
+            effectiveDeg = (deviceOrientDeg == 180) ? 180 : 0;
+        } else {
+            effectiveDeg = deviceOrientDeg;
+        }
+        return (270 + effectiveDeg) % 360;
     }
 
     private String chooseBackCameraId() throws CameraAccessException {

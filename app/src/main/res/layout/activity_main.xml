@@ -43,12 +43,13 @@
             android:layout_height="34dp"
             android:layout_marginEnd="5dp"
             android:background="#44FFFFFF"
-            android:minWidth="46dp"
+            android:minWidth="58dp"
             android:paddingStart="6dp"
             android:paddingEnd="6dp"
-            android:text="0°"
+            android:text="A·9:16"
             android:textColor="#FFFFFFFF"
-            android:textSize="11sp" />
+            android:textSize="10sp"
+            android:textStyle="bold" />
 
         <Button
             android:id="@+id/colorButton"
