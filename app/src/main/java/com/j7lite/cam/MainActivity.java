@@ -1,35 +1,29 @@
 package com.j7lite.cam;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.content.ContentResolver;
-import android.content.ContentValues;
 import android.content.Context;
 import android.content.pm.PackageManager;
-import android.graphics.ImageFormat;
 import android.graphics.Rect;
-import android.graphics.YuvImage;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
-import android.hardware.camera2.params.StreamConfigurationMap;
-import android.media.ExifInterface;
-import android.media.Image;
-import android.media.ImageReader;
-import android.media.MediaScannerConnection;
-import android.net.Uri;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.SystemClock;
-import android.provider.MediaStore;
+import android.util.Range;
 import android.util.Size;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -37,64 +31,107 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
-import java.nio.ByteBuffer;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Minimal, zero-AndroidX Camera2 activity tuned for low-RAM Cortex-A53 devices
- * (e.g., Samsung Galaxy J7 Prime: Exynos 7870, Mali-T830, 3 GB RAM, Android 6.0–8.1).
+ * Ultra-lightweight Pro Video camera for Samsung Galaxy J7 Prime (SM-G610F, Android 8.1 LIMITED).
+ *
+ * Uses zero-copy Camera2 -> hardware MediaCodec H.264 -> MediaMuxer recording with direct
+ * control over bitrate, noise reduction (disable waxy smoothing), edge sharpening (remove halos),
+ * EV compensation, AE/AF lock, tap-to-focus, and EIS.
  */
 public final class MainActivity extends Activity {
-    private static final int REQ_PERMISSIONS = 1001;
-    private static final int JPEG_QUALITY = 92;
-    private static final int[] BURST_OPTIONS = {2, 4, 8};
+    private static final int REQ_PERMISSIONS = 2001;
+    private static final int TARGET_FPS = 30;
+
+    private static final int[][] RESOLUTIONS = {
+            {1920, 1080},
+            {1280, 720}
+    };
+    private static final int[] BITRATES_MBPS = {17, 30, 50, 70};
+    private static final int[] PROC_MODES = {
+            CameraMetadata.NOISE_REDUCTION_MODE_OFF,
+            CameraMetadata.NOISE_REDUCTION_MODE_FAST,
+            CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+    };
 
     private SurfaceView previewSurface;
     private TextView statusText;
     private TextView infoText;
     private ScrollView infoPanel;
     private TextView metricsText;
-    private Button burstToggleButton;
-    private Button captureButton;
+    private LinearLayout evRow;
+    private TextView evLabel;
+    private SeekBar evSeekBar;
+    private Button resButton;
+    private Button bitrateButton;
+    private Button nrButton;
+    private Button edgeButton;
+    private Button eisButton;
+    private Button aeLockButton;
+    private Button afLockButton;
+    private Button recButton;
 
     private CameraManager cameraManager;
-    private CameraCapabilitiesInfo capabilities;
+    private CameraVideoInfo videoInfo;
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
-    private ImageReader yuvReader;
-    private Size previewSize;
-    private Size captureSize;
-    private boolean hasNeon;
+    private CaptureRequest.Builder activeRequestBuilder;
+    private Surface recordSurface;
+    private VideoRecorder recorder;
 
     private HandlerThread bgThread;
     private Handler bgHandler;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Semaphore cameraOpenCloseLock = new Semaphore(1);
 
     private boolean surfaceReady = false;
-    private int burstOptionIndex = 1; // default: 4x stack
+    private boolean isRecording = false;
+    private boolean isTransitioning = false;
+    private long recStartMs = 0L;
 
-    // Burst state accessed strictly on bgHandler (except UI mirror updates).
-    private volatile boolean isCapturing = false;
-    private int targetBurstFrames = 4;
-    private int receivedBurstFrames = 0;
-    private long burstStartMs = 0L;
-    private long accumulateNanos = 0L;
-    private byte[] reusableNv21;
+    // Video tuning state
+    private int resIndex = 0;      // 1080p default
+    private int bitrateIndex = 1;  // 30 Mbps default (stock is ~17 Mbps)
+    private int nrModeIndex = 0;   // OFF default (no waxy smoothing)
+    private int edgeModeIndex = 0; // OFF default (no halo sharpening)
+    private boolean eisEnabled = false;
+    private boolean aeLocked = false;
+    private boolean afLocked = false;
+    private int evIndex = 0;       // actual Camera2 EV compensation step index
+
+    private final Runnable recTimerRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isRecording || recorder == null) {
+                return;
+            }
+            long elapsedSec = Math.max(0L, (SystemClock.elapsedRealtime() - recStartMs) / 1000L);
+            long mins = elapsedSec / 60L;
+            long secs = elapsedSec % 60L;
+            double mb = recorder.getBytesWritten() / (1024.0 * 1024.0);
+            double mbps = elapsedSec > 0 ? (recorder.getBytesWritten() * 8.0) / (elapsedSec * 1_000_000.0) : 0.0;
+            String audioTag = recorder.hasAudio() ? "MIC" : "NO-MIC";
+            metricsText.setText(String.format(
+                    Locale.US,
+                    "REC %02d:%02d | %.1f MB | %.1f Mbps | %d f | %s",
+                    mins, secs, mb, mbps, recorder.getVideoFramesWritten(), audioTag
+            ));
+            uiHandler.postDelayed(this, 500);
+        }
+    };
 
     private final SurfaceHolder.Callback surfaceCallback = new SurfaceHolder.Callback() {
         @Override
@@ -105,9 +142,7 @@ public final class MainActivity extends Activity {
 
         @Override
         public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-            if (previewSize != null) {
-                adjustPreviewAspect(previewSize);
-            }
+            adjustPreviewAspect();
         }
 
         @Override
@@ -121,7 +156,7 @@ public final class MainActivity extends Activity {
         public void onOpened(CameraDevice camera) {
             cameraOpenCloseLock.release();
             cameraDevice = camera;
-            createPreviewSession();
+            startPreviewOnlySession();
         }
 
         @Override
@@ -140,46 +175,7 @@ public final class MainActivity extends Activity {
         }
     };
 
-    private final ImageReader.OnImageAvailableListener yuvListener = new ImageReader.OnImageAvailableListener() {
-        @Override
-        public void onImageAvailable(ImageReader reader) {
-            Image image = null;
-            try {
-                image = reader.acquireNextImage();
-                if (image == null || !isCapturing) {
-                    return;
-                }
-
-                long t0 = SystemClock.elapsedRealtimeNanos();
-                Image.Plane[] planes = image.getPlanes();
-                ByteBuffer yBuf = planes[0].getBuffer();
-                ByteBuffer uBuf = planes[1].getBuffer();
-                ByteBuffer vBuf = planes[2].getBuffer();
-
-                int count = NativeStacker.nativeAddYuvFrame(
-                        yBuf, yBuf.position(), planes[0].getRowStride(), planes[0].getPixelStride(),
-                        uBuf, uBuf.position(), planes[1].getRowStride(), planes[1].getPixelStride(),
-                        vBuf, vBuf.position(), planes[2].getRowStride(), planes[2].getPixelStride()
-                );
-                accumulateNanos += (SystemClock.elapsedRealtimeNanos() - t0);
-
-                if (count < 0) {
-                    finishBurstWithError("Native stack error: " + count);
-                    return;
-                }
-
-                receivedBurstFrames = count;
-                if (receivedBurstFrames >= targetBurstFrames) {
-                    finalizeAndSaveBurst();
-                }
-            } finally {
-                if (image != null) {
-                    image.close();
-                }
-            }
-        }
-    };
-
+    @SuppressLint("ClickableViewAccessibility")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -191,14 +187,32 @@ public final class MainActivity extends Activity {
         infoText = findViewById(R.id.infoText);
         infoPanel = findViewById(R.id.infoPanel);
         metricsText = findViewById(R.id.metricsText);
-        burstToggleButton = findViewById(R.id.burstToggleButton);
-        captureButton = findViewById(R.id.captureButton);
+        evRow = findViewById(R.id.evRow);
+        evLabel = findViewById(R.id.evLabel);
+        evSeekBar = findViewById(R.id.evSeekBar);
+        resButton = findViewById(R.id.resButton);
+        bitrateButton = findViewById(R.id.bitrateButton);
+        nrButton = findViewById(R.id.nrButton);
+        edgeButton = findViewById(R.id.edgeButton);
+        eisButton = findViewById(R.id.eisButton);
+        aeLockButton = findViewById(R.id.aeLockButton);
+        afLockButton = findViewById(R.id.afLockButton);
+        recButton = findViewById(R.id.recButton);
         Button infoButton = findViewById(R.id.infoButton);
 
-        hasNeon = NativeStacker.nativeHasNeon();
         cameraManager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
-
         previewSurface.getHolder().addCallback(surfaceCallback);
+
+        previewSurface.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                    handleTapToFocus(event.getX(), event.getY(), v.getWidth(), v.getHeight());
+                    return true;
+                }
+                return false;
+            }
+        });
 
         infoButton.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -207,39 +221,142 @@ public final class MainActivity extends Activity {
             }
         });
 
-        burstToggleButton.setOnClickListener(new View.OnClickListener() {
+        resButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (isCapturing) {
+                if (isRecording || isTransitioning) {
                     return;
                 }
-                burstOptionIndex = (burstOptionIndex + 1) % BURST_OPTIONS.length;
-                int n = BURST_OPTIONS[burstOptionIndex];
-                burstToggleButton.setText(n + "x");
-                captureButton.setText("STACK " + n);
-            }
-        });
-
-        captureButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (!isCapturing && bgHandler != null) {
+                resIndex = (resIndex + 1) % RESOLUTIONS.length;
+                updateControlLabels();
+                if (bgHandler != null && cameraDevice != null) {
                     bgHandler.post(new Runnable() {
                         @Override
                         public void run() {
-                            startBurstCapture();
+                            applyPreviewFixedSize();
+                            startPreviewOnlySession();
                         }
                     });
                 }
             }
         });
+
+        bitrateButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (isRecording || isTransitioning) {
+                    return;
+                }
+                bitrateIndex = (bitrateIndex + 1) % BITRATES_MBPS.length;
+                updateControlLabels();
+            }
+        });
+
+        nrButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                nrModeIndex = nextSupportedModeIndex(nrModeIndex, true);
+                updateControlLabels();
+                pushRepeatingSettings();
+            }
+        });
+
+        edgeButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                edgeModeIndex = nextSupportedModeIndex(edgeModeIndex, false);
+                updateControlLabels();
+                pushRepeatingSettings();
+            }
+        });
+
+        eisButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (videoInfo == null || !videoInfo.supportsEis) {
+                    metricsText.setText("EIS not supported on this device");
+                    return;
+                }
+                eisEnabled = !eisEnabled;
+                updateControlLabels();
+                pushRepeatingSettings();
+            }
+        });
+
+        aeLockButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (videoInfo == null || !videoInfo.supportsAeLock) {
+                    metricsText.setText("AE Lock not supported");
+                    return;
+                }
+                aeLocked = !aeLocked;
+                updateControlLabels();
+                pushRepeatingSettings();
+            }
+        });
+
+        afLockButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                afLocked = !afLocked;
+                updateControlLabels();
+                pushRepeatingSettings();
+            }
+        });
+
+        evSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (!fromUser || videoInfo == null || videoInfo.evRange == null) {
+                    return;
+                }
+                evIndex = videoInfo.evRange.getLower() + progress;
+                updateEvLabel();
+                pushRepeatingSettings();
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        });
+
+        recButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (isTransitioning || bgHandler == null) {
+                    return;
+                }
+                if (!isRecording) {
+                    bgHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            beginRecording();
+                        }
+                    });
+                } else {
+                    bgHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            endRecording();
+                        }
+                    });
+                }
+            }
+        });
+
+        updateControlLabels();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         startBackgroundThread();
-        if (hasRequiredPermissions()) {
+        if (hasCameraAndStoragePermissions()) {
             if (surfaceReady) {
                 tryOpenCamera();
             }
@@ -250,19 +367,15 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (isRecording) {
+            endRecordingSync();
+        }
         closeCamera();
         stopBackgroundThread();
         super.onPause();
     }
 
-    @Override
-    protected void onDestroy() {
-        NativeStacker.nativeRelease();
-        reusableNv21 = null;
-        super.onDestroy();
-    }
-
-    private boolean hasRequiredPermissions() {
+    private boolean hasCameraAndStoragePermissions() {
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             return false;
         }
@@ -272,21 +385,24 @@ public final class MainActivity extends Activity {
         return true;
     }
 
+    private boolean hasAudioPermission() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
     private void requestRequiredPermissions() {
+        List<String> perms = new ArrayList<>();
+        perms.add(Manifest.permission.CAMERA);
+        perms.add(Manifest.permission.RECORD_AUDIO);
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-            requestPermissions(new String[]{
-                    Manifest.permission.CAMERA,
-                    Manifest.permission.WRITE_EXTERNAL_STORAGE
-            }, REQ_PERMISSIONS);
-        } else {
-            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_PERMISSIONS);
+            perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
         }
+        requestPermissions(perms.toArray(new String[0]), REQ_PERMISSIONS);
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         if (requestCode == REQ_PERMISSIONS) {
-            if (hasRequiredPermissions()) {
+            if (hasCameraAndStoragePermissions()) {
                 if (surfaceReady) {
                     tryOpenCamera();
                 }
@@ -301,7 +417,7 @@ public final class MainActivity extends Activity {
         if (bgThread != null) {
             return;
         }
-        bgThread = new HandlerThread("J7CamBg");
+        bgThread = new HandlerThread("J7VideoBg");
         bgThread.start();
         bgHandler = new Handler(bgThread.getLooper());
     }
@@ -322,7 +438,7 @@ public final class MainActivity extends Activity {
     }
 
     private void tryOpenCamera() {
-        if (cameraManager == null || !hasRequiredPermissions() || !surfaceReady || bgHandler == null) {
+        if (cameraManager == null || !hasCameraAndStoragePermissions() || !surfaceReady || bgHandler == null) {
             return;
         }
         if (cameraDevice != null) {
@@ -338,51 +454,27 @@ public final class MainActivity extends Activity {
             }
 
             CameraCharacteristics chars = cameraManager.getCameraCharacteristics(cameraId);
-            capabilities = CameraCapabilitiesInfo.inspect(cameraId, chars, hasNeon);
+            videoInfo = CameraVideoInfo.inspect(cameraId, chars);
 
-            StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-            if (map == null) {
-                updateStatus("No stream configuration available");
-                return;
+            // Pick best available starting NR / Edge modes (prefer OFF to stop waxy smoothing & halos)
+            nrModeIndex = findPreferredModeIndex(true);
+            edgeModeIndex = findPreferredModeIndex(false);
+
+            // Pick 1080p if supported by MediaCodec, else 720p
+            if (!videoInfo.supportsMediaCodecSize(RESOLUTIONS[resIndex][0], RESOLUTIONS[resIndex][1])) {
+                resIndex = 1;
             }
 
-            Size[] yuvSizes = map.getOutputSizes(ImageFormat.YUV_420_888);
-            captureSize = chooseBestEvenSize(yuvSizes, 4160, 3120, 0f);
-            if (captureSize == null) {
-                updateStatus("No YUV_420_888 output supported");
-                return;
-            }
-
-            float targetAspect = (float) captureSize.getWidth() / (float) captureSize.getHeight();
-            Size[] previewSizes = map.getOutputSizes(SurfaceHolder.class);
-            previewSize = chooseBestEvenSize(previewSizes, 1280, 960, targetAspect);
-            if (previewSize == null) {
-                previewSize = captureSize;
-            }
-
-            final String summary = capabilities.hardwareLevel
-                    + " | RAW:" + (capabilities.supportsRaw ? "YES" : "NO")
-                    + " | " + captureSize.getWidth() + "x" + captureSize.getHeight()
-                    + (hasNeon ? " | NEON" : "");
-            final String fullReport = capabilities.report;
-
-            runOnUiThread(new Runnable() {
+            final String report = videoInfo.report;
+            uiHandler.post(new Runnable() {
                 @Override
                 public void run() {
-                    statusText.setText(summary);
-                    infoText.setText(fullReport);
-                    previewSurface.getHolder().setFixedSize(previewSize.getWidth(), previewSize.getHeight());
-                    adjustPreviewAspect(previewSize);
+                    infoText.setText(report);
+                    configureEvSlider();
+                    updateControlLabels();
+                    applyPreviewFixedSize();
                 }
             });
-
-            // Keep maxImages small (3) to avoid bloating RAM on 3 GB devices.
-            if (yuvReader != null) {
-                yuvReader.close();
-            }
-            yuvReader = ImageReader.newInstance(
-                    captureSize.getWidth(), captureSize.getHeight(), ImageFormat.YUV_420_888, 3);
-            yuvReader.setOnImageAvailableListener(yuvListener, bgHandler);
 
             if (!cameraOpenCloseLock.tryAcquire(2500, TimeUnit.MILLISECONDS)) {
                 updateStatus("Timeout waiting to lock camera");
@@ -401,184 +493,434 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void createPreviewSession() {
-        if (cameraDevice == null || yuvReader == null || !surfaceReady || bgHandler == null) {
+    private void configureEvSlider() {
+        if (videoInfo == null || videoInfo.evRange == null) {
+            evRow.setVisibility(View.GONE);
             return;
         }
+        int min = videoInfo.evRange.getLower();
+        int max = videoInfo.evRange.getUpper();
+        if (max <= min) {
+            evRow.setVisibility(View.GONE);
+            return;
+        }
+        evRow.setVisibility(View.VISIBLE);
+        evSeekBar.setMax(max - min);
+        evIndex = Math.max(min, Math.min(max, 0));
+        evSeekBar.setProgress(evIndex - min);
+        updateEvLabel();
+    }
+
+    private void updateEvLabel() {
+        if (videoInfo == null || videoInfo.evStep == null) {
+            evLabel.setText("EV 0.0");
+            return;
+        }
+        float evValue = evIndex * videoInfo.evStep.floatValue();
+        evLabel.setText(String.format(Locale.US, "EV %+.1f", evValue));
+    }
+
+    private void applyPreviewFixedSize() {
+        final int w = RESOLUTIONS[resIndex][0];
+        final int h = RESOLUTIONS[resIndex][1];
+        uiHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                previewSurface.getHolder().setFixedSize(w, h);
+                adjustPreviewAspect();
+            }
+        });
+    }
+
+    private void adjustPreviewAspect() {
+        View parent = (View) previewSurface.getParent();
+        int parentW = parent.getWidth();
+        int parentH = parent.getHeight();
+        if (parentW <= 0 || parentH <= 0) {
+            return;
+        }
+        // Locked portrait UI; video buffers are landscape (16:9).
+        int contentW = RESOLUTIONS[resIndex][1];
+        int contentH = RESOLUTIONS[resIndex][0];
+        float scale = Math.min((float) parentW / contentW, (float) parentH / contentH);
+        int targetW = Math.round(contentW * scale);
+        int targetH = Math.round(contentH * scale);
+
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) previewSurface.getLayoutParams();
+        lp.width = targetW;
+        lp.height = targetH;
+        lp.gravity = Gravity.CENTER;
+        previewSurface.setLayoutParams(lp);
+    }
+
+    private void startPreviewOnlySession() {
+        if (cameraDevice == null || !surfaceReady || bgHandler == null) {
+            return;
+        }
+        closeCaptureSession();
         try {
             Surface preview = previewSurface.getHolder().getSurface();
-            final CaptureRequest.Builder builder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-            builder.addTarget(preview);
-            builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
-            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            activeRequestBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            activeRequestBuilder.addTarget(preview);
+            applyTuningToBuilder(activeRequestBuilder);
 
-            List<Surface> outputs = Arrays.asList(preview, yuvReader.getSurface());
-            cameraDevice.createCaptureSession(outputs, new CameraCaptureSession.StateCallback() {
+            cameraDevice.createCaptureSession(Arrays.asList(preview), new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession session) {
                     if (cameraDevice == null) {
                         return;
                     }
                     captureSession = session;
-                    try {
-                        session.setRepeatingRequest(builder.build(), null, bgHandler);
-                    } catch (CameraAccessException e) {
-                        updateStatus("Preview start failed: " + e.getMessage());
-                    }
+                    pushRepeatingSettings();
+                    updateStatus(buildStatusLine());
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession session) {
-                    updateStatus("Camera session configuration failed");
+                    updateStatus("Preview session failed");
                 }
             }, bgHandler);
         } catch (CameraAccessException e) {
-            updateStatus("Session error: " + e.getMessage());
+            updateStatus("Preview error: " + e.getMessage());
         }
     }
 
-    private void startBurstCapture() {
-        if (cameraDevice == null || captureSession == null || yuvReader == null || captureSize == null) {
+    private void beginRecording() {
+        if (cameraDevice == null || !surfaceReady || isRecording || isTransitioning) {
+            return;
+        }
+        isTransitioning = true;
+        setUiTransitionState(true, "Starting hardware H.264 encoder...");
+
+        int w = RESOLUTIONS[resIndex][0];
+        int h = RESOLUTIONS[resIndex][1];
+        int bitrateBps = BITRATES_MBPS[bitrateIndex] * 1_000_000;
+        int orientation = computeVideoOrientation();
+        boolean withAudio = hasAudioPermission();
+
+        VideoRecorder newRecorder = new VideoRecorder(this, w, h, TARGET_FPS, bitrateBps, orientation, withAudio);
+        Surface recSurf;
+        try {
+            recSurf = newRecorder.prepare();
+        } catch (IOException | RuntimeException e) {
+            newRecorder.abort();
+            isTransitioning = false;
+            setUiTransitionState(false, "Encoder error: " + e.getMessage());
             return;
         }
 
-        targetBurstFrames = BURST_OPTIONS[burstOptionIndex];
-        receivedBurstFrames = 0;
-        accumulateNanos = 0L;
-
-        if (!NativeStacker.nativeBeginStack(captureSize.getWidth(), captureSize.getHeight())) {
-            finishBurstWithError("Failed to allocate native stack buffers");
-            return;
-        }
-
-        int nv21Size = captureSize.getWidth() * captureSize.getHeight()
-                + 2 * (captureSize.getWidth() / 2) * (captureSize.getHeight() / 2);
-        if (reusableNv21 == null || reusableNv21.length != nv21Size) {
-            reusableNv21 = new byte[nv21Size];
-        }
-
-        isCapturing = true;
-        burstStartMs = SystemClock.elapsedRealtime();
-        setCaptureUiBusy(true, "Capturing " + targetBurstFrames + "x YUV burst...");
+        recorder = newRecorder;
+        recordSurface = recSurf;
+        closeCaptureSession();
 
         try {
-            List<CaptureRequest> requests = new ArrayList<>(targetBurstFrames);
-            for (int i = 0; i < targetBurstFrames; i++) {
-                CaptureRequest.Builder req = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
-                req.addTarget(yuvReader.getSurface());
-                req.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
-                req.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-                req.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
-                req.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST);
-                requests.add(req.build());
-            }
-            captureSession.captureBurst(requests, new CameraCaptureSession.CaptureCallback() {
-                @Override
-                public void onCaptureSequenceAborted(CameraCaptureSession session, int sequenceId) {
-                    if (isCapturing) {
-                        if (receivedBurstFrames > 0) {
-                            targetBurstFrames = receivedBurstFrames;
-                            finalizeAndSaveBurst();
-                        } else {
-                            finishBurstWithError("Burst aborted by camera HAL");
+            Surface preview = previewSurface.getHolder().getSurface();
+            activeRequestBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+            activeRequestBuilder.addTarget(preview);
+            activeRequestBuilder.addTarget(recordSurface);
+            applyTuningToBuilder(activeRequestBuilder);
+
+            cameraDevice.createCaptureSession(Arrays.asList(preview, recordSurface),
+                    new CameraCaptureSession.StateCallback() {
+                        @Override
+                        public void onConfigured(CameraCaptureSession session) {
+                            if (cameraDevice == null || recorder == null) {
+                                isTransitioning = false;
+                                return;
+                            }
+                            captureSession = session;
+                            try {
+                                session.setRepeatingRequest(activeRequestBuilder.build(), null, bgHandler);
+                                recorder.startDrainThreads();
+                                isRecording = true;
+                                isTransitioning = false;
+                                recStartMs = SystemClock.elapsedRealtime();
+                                uiHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        recButton.setText(R.string.rec_stop);
+                                        recButton.setBackgroundColor(0xFF424242);
+                                        resButton.setEnabled(false);
+                                        bitrateButton.setEnabled(false);
+                                        resButton.setAlpha(0.45f);
+                                        bitrateButton.setAlpha(0.45f);
+                                        recButton.setEnabled(true);
+                                        statusText.setText(buildStatusLine());
+                                        uiHandler.post(recTimerRunnable);
+                                    }
+                                });
+                            } catch (CameraAccessException e) {
+                                abortFailedRecording("Failed to start recording: " + e.getMessage());
+                            }
                         }
-                    }
-                }
-            }, bgHandler);
+
+                        @Override
+                        public void onConfigureFailed(CameraCaptureSession session) {
+                            abortFailedRecording("Camera rejected " + w + "x" + h + " record session");
+                        }
+                    }, bgHandler);
         } catch (CameraAccessException e) {
-            finishBurstWithError("Burst capture failed: " + e.getMessage());
+            abortFailedRecording("Record session error: " + e.getMessage());
         }
     }
 
-    private void finalizeAndSaveBurst() {
-        long tFin0 = SystemClock.elapsedRealtimeNanos();
-        boolean ok = NativeStacker.nativeFinalizeToNv21(reusableNv21);
-        long finalizeMs = (SystemClock.elapsedRealtimeNanos() - tFin0) / 1_000_000L;
-        long accumMs = accumulateNanos / 1_000_000L;
+    private void abortFailedRecording(String reason) {
+        if (recorder != null) {
+            recorder.abort();
+            recorder = null;
+        }
+        recordSurface = null;
+        isRecording = false;
+        isTransitioning = false;
+        setUiTransitionState(false, reason);
+        startPreviewOnlySession();
+    }
 
-        if (!ok) {
-            finishBurstWithError("Native finalize failed");
+    private void endRecording() {
+        if (!isRecording || isTransitioning) {
+            return;
+        }
+        isTransitioning = true;
+        uiHandler.removeCallbacks(recTimerRunnable);
+        setUiTransitionState(true, "Finalizing MP4...");
+
+        // Stop Camera2 from sending frames to recordSurface before signaling EOS.
+        closeCaptureSession();
+
+        String err = null;
+        String savedPath = "";
+        long mbFrames = 0;
+        double mb = 0;
+        if (recorder != null) {
+            err = recorder.stopAndFinalize();
+            savedPath = recorder.getDisplayPath();
+            mbFrames = recorder.getVideoFramesWritten();
+            mb = recorder.getBytesWritten() / (1024.0 * 1024.0);
+            recorder = null;
+        }
+        recordSurface = null;
+        isRecording = false;
+        isTransitioning = false;
+
+        final String msg = err != null
+                ? "Error: " + err
+                : String.format(Locale.US, "Saved %s (%.1f MB, %d frames)", savedPath, mb, mbFrames);
+        uiHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                recButton.setText(R.string.rec_start);
+                recButton.setBackgroundColor(0xFFE53935);
+                resButton.setEnabled(true);
+                bitrateButton.setEnabled(true);
+                resButton.setAlpha(1.0f);
+                bitrateButton.setAlpha(1.0f);
+                recButton.setEnabled(true);
+                metricsText.setText(msg);
+            }
+        });
+
+        startPreviewOnlySession();
+    }
+
+    private void endRecordingSync() {
+        uiHandler.removeCallbacks(recTimerRunnable);
+        closeCaptureSession();
+        if (recorder != null) {
+            recorder.stopAndFinalize();
+            recorder = null;
+        }
+        recordSurface = null;
+        isRecording = false;
+        isTransitioning = false;
+    }
+
+    private void applyTuningToBuilder(CaptureRequest.Builder builder) {
+        builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+
+        if (videoInfo != null) {
+            Range<Integer> fpsRange = videoInfo.chooseBestFpsRange(TARGET_FPS);
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
+
+            if (videoInfo.supportsAeLock) {
+                builder.set(CaptureRequest.CONTROL_AE_LOCK, aeLocked);
+            }
+
+            if (videoInfo.evRange != null) {
+                int clamped = Math.max(videoInfo.evRange.getLower(), Math.min(videoInfo.evRange.getUpper(), evIndex));
+                builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, clamped);
+            }
+
+            int nrMode = PROC_MODES[nrModeIndex];
+            if (videoInfo.supportsNrMode(nrMode)) {
+                builder.set(CaptureRequest.NOISE_REDUCTION_MODE, nrMode);
+            }
+
+            int edgeMode = PROC_MODES[edgeModeIndex];
+            if (videoInfo.supportsEdgeMode(edgeMode)) {
+                builder.set(CaptureRequest.EDGE_MODE, edgeMode);
+            }
+
+            if (videoInfo.supportsEis) {
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        eisEnabled ? CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                                : CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+            }
+        }
+
+        builder.set(CaptureRequest.CONTROL_AF_MODE,
+                afLocked ? CaptureRequest.CONTROL_AF_MODE_OFF
+                        : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+    }
+
+    private void pushRepeatingSettings() {
+        if (bgHandler == null) {
+            return;
+        }
+        bgHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (captureSession == null || activeRequestBuilder == null) {
+                    return;
+                }
+                applyTuningToBuilder(activeRequestBuilder);
+                try {
+                    captureSession.setRepeatingRequest(activeRequestBuilder.build(), null, bgHandler);
+                } catch (CameraAccessException | IllegalStateException ignored) {
+                }
+            }
+        });
+    }
+
+    private void handleTapToFocus(final float x, final float y, final int viewW, final int viewH) {
+        if (videoInfo == null || videoInfo.activeArray == null || bgHandler == null) {
+            return;
+        }
+        if (videoInfo.maxAfRegions <= 0 && videoInfo.maxAeRegions <= 0) {
+            return;
+        }
+        if (viewW <= 0 || viewH <= 0) {
             return;
         }
 
-        long tSave0 = SystemClock.elapsedRealtime();
-        int jpegOrient = computeJpegOrientation();
-        String savedLabel;
-        try {
-            savedLabel = saveNv21AsJpeg(reusableNv21, captureSize.getWidth(), captureSize.getHeight(), jpegOrient);
-        } catch (IOException e) {
-            finishBurstWithError("Save failed: " + e.getMessage());
-            return;
-        }
-        long saveMs = SystemClock.elapsedRealtime() - tSave0;
-        long totalMs = SystemClock.elapsedRealtime() - burstStartMs;
+        final Rect sensor = videoInfo.activeArray;
+        // Map portrait view touch (x, y) into landscape 90-deg sensor coordinates
+        float normX = y / (float) viewH;
+        float normY = 1.0f - (x / (float) viewW);
+        int cx = Math.round(normX * sensor.width());
+        int cy = Math.round(normY * sensor.height());
+        int halfSize = Math.min(sensor.width(), sensor.height()) / 10;
 
-        isCapturing = false;
-        final String msg = String.format(
-                Locale.US,
-                "Stacked %dx | native:%dms (+fin:%dms) | jpg:%dms | total:%dms | %s",
-                targetBurstFrames, accumMs, finalizeMs, saveMs, totalMs, savedLabel
+        int left = Math.max(0, cx - halfSize);
+        int top = Math.max(0, cy - halfSize);
+        int right = Math.min(sensor.width(), cx + halfSize);
+        int bottom = Math.min(sensor.height(), cy + halfSize);
+        final MeteringRectangle rect = new MeteringRectangle(
+                left, top, Math.max(1, right - left), Math.max(1, bottom - top),
+                MeteringRectangle.METERING_WEIGHT_MAX
         );
-        setCaptureUiBusy(false, msg);
-    }
 
-    private void finishBurstWithError(final String error) {
-        isCapturing = false;
-        setCaptureUiBusy(false, error);
-    }
+        afLocked = false;
+        updateControlLabels();
+        metricsText.setText("Focusing...");
 
-    private String saveNv21AsJpeg(byte[] nv21, int width, int height, int jpegOrientation) throws IOException {
-        String name = "J7STACK_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".jpg";
-        YuvImage yuvImage = new YuvImage(nv21, ImageFormat.NV21, width, height, null);
-        Rect rect = new Rect(0, 0, width, height);
+        bgHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (captureSession == null || activeRequestBuilder == null) {
+                    return;
+                }
+                try {
+                    if (videoInfo.maxAfRegions > 0) {
+                        activeRequestBuilder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{rect});
+                    }
+                    if (videoInfo.maxAeRegions > 0) {
+                        activeRequestBuilder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{rect});
+                    }
+                    activeRequestBuilder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+                    activeRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                    captureSession.capture(activeRequestBuilder.build(), null, bgHandler);
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ContentResolver resolver = getContentResolver();
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
-            values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/J7LiteCam");
-            values.put(MediaStore.Images.Media.ORIENTATION, jpegOrientation);
-            values.put(MediaStore.Images.Media.IS_PENDING, 1);
-
-            Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) {
-                throw new IOException("MediaStore insert returned null");
-            }
-            try (OutputStream out = resolver.openOutputStream(uri)) {
-                if (out == null || !yuvImage.compressToJpeg(rect, JPEG_QUALITY, out)) {
-                    throw new IOException("JPEG compression failed");
+                    activeRequestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                    captureSession.setRepeatingRequest(activeRequestBuilder.build(), null, bgHandler);
+                    uiHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isRecording) {
+                                metricsText.setText("Focus/metering updated");
+                            }
+                        }
+                    });
+                } catch (CameraAccessException | IllegalStateException ignored) {
                 }
             }
-            values.clear();
-            values.put(MediaStore.Images.Media.IS_PENDING, 0);
-            resolver.update(uri, values, null, null);
-            return "DCIM/J7LiteCam/" + name;
-        } else {
-            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM), "J7LiteCam");
-            if (!dir.exists() && !dir.mkdirs()) {
-                throw new IOException("Could not create " + dir.getAbsolutePath());
+        });
+    }
+
+    private int findPreferredModeIndex(boolean isNr) {
+        for (int i = 0; i < PROC_MODES.length; i++) {
+            boolean ok = isNr ? videoInfo.supportsNrMode(PROC_MODES[i]) : videoInfo.supportsEdgeMode(PROC_MODES[i]);
+            if (ok) {
+                return i;
             }
-            File outFile = new File(dir, name);
-            try (FileOutputStream out = new FileOutputStream(outFile)) {
-                if (!yuvImage.compressToJpeg(rect, JPEG_QUALITY, out)) {
-                    throw new IOException("JPEG compression failed");
-                }
+        }
+        return 1; // FAST fallback
+    }
+
+    private int nextSupportedModeIndex(int current, boolean isNr) {
+        if (videoInfo == null) {
+            return current;
+        }
+        for (int step = 1; step <= PROC_MODES.length; step++) {
+            int idx = (current + step) % PROC_MODES.length;
+            boolean ok = isNr ? videoInfo.supportsNrMode(PROC_MODES[idx]) : videoInfo.supportsEdgeMode(PROC_MODES[idx]);
+            if (ok) {
+                return idx;
             }
-            try {
-                ExifInterface exif = new ExifInterface(outFile.getAbsolutePath());
-                exif.setAttribute(ExifInterface.TAG_ORIENTATION, String.valueOf(degreesToExif(jpegOrientation)));
-                exif.saveAttributes();
-            } catch (IOException ignored) {
-                // Non-fatal metadata write failure.
-            }
-            MediaScannerConnection.scanFile(this, new String[]{outFile.getAbsolutePath()}, new String[]{"image/jpeg"}, null);
-            return "DCIM/J7LiteCam/" + name;
+        }
+        return current;
+    }
+
+    private void updateControlLabels() {
+        resButton.setText(RESOLUTIONS[resIndex][1] + "p");
+        bitrateButton.setText(BITRATES_MBPS[bitrateIndex] + "M");
+        nrButton.setText("NR:" + modeLabel(PROC_MODES[nrModeIndex]));
+        edgeButton.setText("SH:" + modeLabel(PROC_MODES[edgeModeIndex]));
+        eisButton.setText(eisEnabled ? "EIS:ON" : "EIS:OFF");
+        aeLockButton.setText(aeLocked ? "AE:LOCK" : "AE:AUTO");
+        afLockButton.setText(afLocked ? "AF:LOCK" : "AF:CONT");
+
+        aeLockButton.setBackgroundColor(aeLocked ? 0xCCF57C00 : 0x44FFFFFF);
+        afLockButton.setBackgroundColor(afLocked ? 0xCCF57C00 : 0x44FFFFFF);
+        eisButton.setBackgroundColor(eisEnabled ? 0xCC2E7D32 : 0x33FFFFFF);
+        statusText.setText(buildStatusLine());
+    }
+
+    private String buildStatusLine() {
+        String level = videoInfo != null ? videoInfo.hardwareLevel : "...";
+        return String.format(
+                Locale.US,
+                "%s | %dp%d | %dMbps | NR:%s SH:%s",
+                level, RESOLUTIONS[resIndex][1], TARGET_FPS, BITRATES_MBPS[bitrateIndex],
+                modeLabel(PROC_MODES[nrModeIndex]), modeLabel(PROC_MODES[edgeModeIndex])
+        );
+    }
+
+    private static String modeLabel(int mode) {
+        switch (mode) {
+            case CameraMetadata.NOISE_REDUCTION_MODE_OFF:
+                return "OFF";
+            case CameraMetadata.NOISE_REDUCTION_MODE_FAST:
+                return "FAST";
+            case CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY:
+                return "HIGH";
+            default:
+                return String.valueOf(mode);
         }
     }
 
-    private int computeJpegOrientation() {
-        int sensorOrient = capabilities != null ? capabilities.sensorOrientation : 90;
+    private int computeVideoOrientation() {
+        int sensorOrient = videoInfo != null ? videoInfo.sensorOrientation : 90;
         int rotation = getWindowManager().getDefaultDisplay().getRotation();
         int deviceDegrees = 0;
         switch (rotation) {
@@ -598,19 +940,6 @@ public final class MainActivity extends Activity {
         return (sensorOrient - deviceDegrees + 360) % 360;
     }
 
-    private static int degreesToExif(int degrees) {
-        switch (degrees) {
-            case 90:
-                return ExifInterface.ORIENTATION_ROTATE_90;
-            case 180:
-                return ExifInterface.ORIENTATION_ROTATE_180;
-            case 270:
-                return ExifInterface.ORIENTATION_ROTATE_270;
-            default:
-                return ExifInterface.ORIENTATION_NORMAL;
-        }
-    }
-
     private String chooseBackCameraId() throws CameraAccessException {
         String[] ids = cameraManager.getCameraIdList();
         for (String id : ids) {
@@ -623,90 +952,27 @@ public final class MainActivity extends Activity {
         return ids.length > 0 ? ids[0] : null;
     }
 
-    private static Size chooseBestEvenSize(Size[] sizes, int maxW, int maxH, float targetAspect) {
-        if (sizes == null || sizes.length == 0) {
-            return null;
+    private void closeCaptureSession() {
+        if (captureSession != null) {
+            try {
+                captureSession.stopRepeating();
+            } catch (CameraAccessException | IllegalStateException ignored) {
+            }
+            try {
+                captureSession.close();
+            } catch (IllegalStateException ignored) {
+            }
+            captureSession = null;
         }
-        Size best = null;
-        long bestScore = -1;
-        long maxArea = (long) maxW * (long) maxH;
-
-        for (Size s : sizes) {
-            int w = s.getWidth();
-            int h = s.getHeight();
-            if ((w & 1) != 0 || (h & 1) != 0) {
-                continue;
-            }
-            long area = (long) w * (long) h;
-            if (area > maxArea) {
-                continue;
-            }
-            if (targetAspect > 0f) {
-                float aspect = (float) w / (float) h;
-                if (Math.abs(aspect - targetAspect) > 0.05f) {
-                    continue;
-                }
-            }
-            if (area > bestScore) {
-                bestScore = area;
-                best = s;
-            }
-        }
-        if (best != null) {
-            return best;
-        }
-        // Fallback: largest even size without aspect constraint.
-        for (Size s : sizes) {
-            int w = s.getWidth();
-            int h = s.getHeight();
-            if ((w & 1) != 0 || (h & 1) != 0) {
-                continue;
-            }
-            long area = (long) w * (long) h;
-            if (area > bestScore) {
-                bestScore = area;
-                best = s;
-            }
-        }
-        return best;
-    }
-
-    private void adjustPreviewAspect(Size size) {
-        View parent = (View) previewSurface.getParent();
-        int parentW = parent.getWidth();
-        int parentH = parent.getHeight();
-        if (parentW <= 0 || parentH <= 0 || size == null) {
-            return;
-        }
-        // Activity is locked portrait; camera sensor buffers are typically landscape (w > h).
-        int contentW = size.getHeight();
-        int contentH = size.getWidth();
-        float scale = Math.min((float) parentW / contentW, (float) parentH / contentH);
-        int targetW = Math.round(contentW * scale);
-        int targetH = Math.round(contentH * scale);
-
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) previewSurface.getLayoutParams();
-        lp.width = targetW;
-        lp.height = targetH;
-        lp.gravity = Gravity.CENTER;
-        previewSurface.setLayoutParams(lp);
     }
 
     private void closeCamera() {
-        isCapturing = false;
         try {
             cameraOpenCloseLock.acquire();
-            if (captureSession != null) {
-                captureSession.close();
-                captureSession = null;
-            }
+            closeCaptureSession();
             if (cameraDevice != null) {
                 cameraDevice.close();
                 cameraDevice = null;
-            }
-            if (yuvReader != null) {
-                yuvReader.close();
-                yuvReader = null;
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -716,7 +982,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateStatus(final String text) {
-        runOnUiThread(new Runnable() {
+        uiHandler.post(new Runnable() {
             @Override
             public void run() {
                 statusText.setText(text);
@@ -724,14 +990,12 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void setCaptureUiBusy(final boolean busy, final String message) {
-        runOnUiThread(new Runnable() {
+    private void setUiTransitionState(final boolean busy, final String msg) {
+        uiHandler.post(new Runnable() {
             @Override
             public void run() {
-                captureButton.setEnabled(!busy);
-                burstToggleButton.setEnabled(!busy);
-                captureButton.setAlpha(busy ? 0.5f : 1.0f);
-                metricsText.setText(message);
+                recButton.setEnabled(!busy);
+                metricsText.setText(msg);
             }
         });
     }

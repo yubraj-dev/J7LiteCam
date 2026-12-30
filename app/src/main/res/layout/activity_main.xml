@@ -5,24 +5,24 @@
     android:layout_height="match_parent"
     android:background="#FF000000">
 
-    <!-- SurfaceView uses a hardware overlay plane (faster & lower RAM than TextureView on Mali-T830) -->
+    <!-- Hardware overlay SurfaceView (fastest, lowest-RAM preview on Mali-T830) -->
     <SurfaceView
         android:id="@+id/previewSurface"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:layout_gravity="center" />
 
-    <!-- Top compact status bar -->
+    <!-- Top status bar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
-        android:background="#88000000"
+        android:background="#99000000"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
+        android:paddingStart="10dp"
         android:paddingTop="8dp"
-        android:paddingEnd="12dp"
+        android:paddingEnd="10dp"
         android:paddingBottom="8dp">
 
         <TextView
@@ -40,24 +40,24 @@
             android:layout_width="wrap_content"
             android:layout_height="34dp"
             android:background="#44FFFFFF"
-            android:minWidth="56dp"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
+            android:minWidth="52dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
             android:text="@string/info_toggle"
             android:textColor="#FFFFFFFF"
             android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- Collapsible hardware capability panel -->
+    <!-- Collapsible video + encoder capability panel -->
     <ScrollView
         android:id="@+id/infoPanel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
-        android:layout_marginTop="52dp"
         android:layout_marginStart="10dp"
+        android:layout_marginTop="52dp"
         android:layout_marginEnd="10dp"
-        android:background="#CC101010"
+        android:background="#DD101010"
         android:visibility="gone">
 
         <TextView
@@ -71,30 +71,125 @@
             android:textSize="11sp" />
     </ScrollView>
 
-    <!-- Bottom control bar -->
+    <!-- Bottom pro video controls -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:background="#AA000000"
-        android:gravity="center"
+        android:background="#BB000000"
         android:orientation="vertical"
-        android:paddingStart="16dp"
-        android:paddingTop="12dp"
-        android:paddingEnd="16dp"
-        android:paddingBottom="18dp">
+        android:paddingStart="10dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="14dp">
 
+        <!-- Live recording stats / saved file confirmation -->
         <TextView
             android:id="@+id/metricsText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="10dp"
+            android:layout_marginBottom="6dp"
             android:fontFamily="monospace"
             android:gravity="center"
-            android:text=""
+            android:text="Tap preview to focus"
             android:textColor="#FFFFD54F"
             android:textSize="11sp" />
 
+        <!-- Exposure Compensation (EV) slider -->
+        <LinearLayout
+            android:id="@+id/evRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/evLabel"
+                android:layout_width="64dp"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:text="EV 0.0"
+                android:textColor="#FFFFFFFF"
+                android:textSize="11sp" />
+
+            <SeekBar
+                android:id="@+id/evSeekBar"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1" />
+        </LinearLayout>
+
+        <!-- Image quality toggles row: Res | Bitrate | NR | Edge | EIS -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/resButton"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="#44FFFFFF"
+                android:padding="2dp"
+                android:text="1080p"
+                android:textColor="#FFFFFFFF"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/bitrateButton"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="#44FFFFFF"
+                android:padding="2dp"
+                android:text="30M"
+                android:textColor="#FFFFD54F"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/nrButton"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="#44FFFFFF"
+                android:padding="2dp"
+                android:text="NR:OFF"
+                android:textColor="#FF90EE90"
+                android:textSize="10sp" />
+
+            <Button
+                android:id="@+id/edgeButton"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="#44FFFFFF"
+                android:padding="2dp"
+                android:text="SH:OFF"
+                android:textColor="#FF90EE90"
+                android:textSize="10sp" />
+
+            <Button
+                android:id="@+id/eisButton"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:background="#33FFFFFF"
+                android:padding="2dp"
+                android:text="EIS:OFF"
+                android:textColor="#FFCCCCCC"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- Primary action row: AE Lock | REC/STOP | AF Lock -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -102,25 +197,34 @@
             android:orientation="horizontal">
 
             <Button
-                android:id="@+id/burstToggleButton"
-                android:layout_width="64dp"
-                android:layout_height="48dp"
+                android:id="@+id/aeLockButton"
+                android:layout_width="76dp"
+                android:layout_height="46dp"
                 android:background="#44FFFFFF"
-                android:text="@string/burst_4"
+                android:text="AE:AUTO"
                 android:textColor="#FFFFFFFF"
-                android:textSize="14sp"
+                android:textSize="11sp" />
+
+            <Button
+                android:id="@+id/recButton"
+                android:layout_width="136dp"
+                android:layout_height="52dp"
+                android:layout_marginStart="16dp"
+                android:layout_marginEnd="16dp"
+                android:background="#FFE53935"
+                android:text="@string/rec_start"
+                android:textColor="#FFFFFFFF"
+                android:textSize="15sp"
                 android:textStyle="bold" />
 
             <Button
-                android:id="@+id/captureButton"
-                android:layout_width="144dp"
-                android:layout_height="54dp"
-                android:layout_marginStart="20dp"
-                android:background="#FFE53935"
-                android:text="@string/capture_burst"
+                android:id="@+id/afLockButton"
+                android:layout_width="76dp"
+                android:layout_height="46dp"
+                android:background="#44FFFFFF"
+                android:text="AF:CONT"
                 android:textColor="#FFFFFFFF"
-                android:textSize="14sp"
-                android:textStyle="bold" />
+                android:textSize="11sp" />
         </LinearLayout>
     </LinearLayout>
 

@@ -1,29 +1,28 @@
-# J7LiteCam
+# J7LiteCam (Pro Video)
 
-Ultra-lightweight **Java + C++ (NDK, ARM NEON)** Camera2 starter project tuned for older, low-RAM devices like the **Samsung Galaxy J7 Prime** (Exynos 7870, 8× Cortex-A53, Mali-T830 MP1, 3 GB RAM, Android 6.0–8.1).
+Ultra-lightweight **Pro Video camera** tuned specifically for the **Samsung Galaxy J7 Prime (`SM-G610F`, Android 8.1.0, Exynos 7870, `LIMITED` Camera2, no RAW)**.
 
-## Why this architecture stays fast & lag-free
-- **Zero AndroidX / AppCompat / Compose dependencies:** pure framework `android.app.Activity` + XML layouts + `SurfaceView` (hardware overlay preview).
-- **Zero-STL native C++ (`-DANDROID_STL=none`):** tiny `.so` library using `-O3 -fno-exceptions -fno-rtti -ffast-math`.
-- **ARM NEON acceleration (`armeabi-v7a` + `arm64-v8a`):** `uint16_t` accumulators halve memory vs `uint32_t` and process 16 luma pixels per loop iteration via `vaddw_u8` / `vrshrn_n_u16`.
-- **Zero-GC hot path:** pre-allocated native accumulators + reused NV21 output buffer + direct `ByteBuffer` access (zero copy from `ImageReader`).
-- **Built-in Camera2 capability probe:** tap **INFO** inside the app to check your device's ABI (`armeabi-v7a` vs `arm64-v8a`), hardware level (`LEGACY` / `LIMITED` / `FULL`), `RAW_SENSOR` support, manual ISO/shutter ranges, and max resolutions.
+## Why it gives cleaner video than the stock Samsung camera app
+- **Zero-copy hardware H.264 pipeline:** `Camera2` → `MediaCodec` (`OMX.Exynos.avc.enc` surface input) → `MediaMuxer` MP4. Encoding runs on dedicated Exynos silicon with virtually zero CPU lag or RAM pressure.
+- **High bitrate:** `17M` (stock-like) / **`30M` (default)** / `50M` / `70M` Mbps with 1-second keyframes (GOP) and **128 kbps 48 kHz AAC** audio. Eliminates blocky shadows and compression mush during motion.
+- **Turn off waxy smoothing & halo sharpening:** `NR:OFF` / `FAST` / `HIGH` and `SH:OFF` / `FAST` / `HIGH` (automatically limited to modes your HAL actually supports).
+- **No exposure hunting or focus pumping:** dedicated **AE Lock**, **AF Lock**, **tap-to-focus/meter**, and live **EV slider**.
+- **Built-in video diagnostics (`INFO`):** displays hardware encoder name, max bitrate, supported NR/Edge/EIS/AE modes, EV range, and FPS ranges.
+- **Zero bloat:** pure framework `android.app.Activity` + `SurfaceView`, zero AndroidX/Compose dependencies, tiny APK.
 
-## Features
-- Live low-latency `SurfaceView` viewfinder
-- Real-time capability badge (`LEVEL | RAW:YES/NO | WxH | NEON`)
-- Collapsible hardware diagnostics panel (**INFO**)
-- **2x / 4x / 8x** YUV burst stacking (temporal denoising) saved directly to `DCIM/J7LiteCam/`
-- On-screen timing breakdown: native accumulate ms, finalize ms, JPEG encode/save ms, and total capture ms
+## Controls
+- **`1080p` / `720p`** — switch recording resolution (16:9, matching the SM-G610F sensor readout).
+- **`17M` / `30M` / `50M` / `70M`** — video bitrate (watch the live `Mbps` readout while recording to confirm your storage keeps up!).
+- **`NR`** — Noise Reduction (`OFF` = natural grain instead of watercolor smoothing).
+- **`SH`** — Edge Sharpening (`OFF` = removes harsh white edge halos).
+- **`EIS`** — Electronic Stabilization toggle (only active if supported by your device).
+- **`EV` slider** — Exposure Compensation (works reliably even on `LIMITED` HALs).
+- **`AE:AUTO` / `AE:LOCK`** — Lock brightness mid-shot.
+- **`AF:CONT` / `AF:LOCK`** — Lock focus, or tap anywhere on the preview to focus/meter there.
 
-## How to build & install
-1. Install **Android Studio** (with **SDK Platform 34**, **NDK**, and **CMake 3.22.1** via *SDK Manager → SDK Tools*).
-2. Open the `J7LiteCam` folder in Android Studio. Let Gradle sync (it will automatically download/configure the Gradle wrapper if needed).
-3. On your Galaxy J7 Prime: enable **Developer options → USB debugging** and connect via USB.
-4. Select the **`release`** build variant in *Build Variants* (always test speed on release builds with R8 enabled—debug builds are much slower on Cortex-A53).
-5. Click **Run** (or run `gradlew assembleRelease` once the wrapper is generated and install the APK from `app/build/outputs/apk/release/`).
+## Output location
+Videos are saved to **`DCIM/J7LiteCam/J7VID_YYYYMMDD_HHMMSS.mp4`** and indexed automatically in Gallery.
 
-## Suggested next steps after testing on your J7 Prime
-- **If `INFO` shows `RAW: SUPPORTED`:** add a `RAW_SENSOR` `ImageReader` + DNG writer (`DngCreator`) path alongside YUV stacking.
-- **If `INFO` shows `RAW: NOT supported`:** stay on the YUV path and add lightweight block-matching frame alignment (pyramid SAD in NEON) before stacking for sharp handheld night photos.
-- **GPU effects / real-time preview filters:** add an **OpenGL ES 3.0** shader stage (avoid Vulkan on Mali-T830 MP1).
+## Building in the cloud
+Push to GitHub and download **`J7LiteCam-APK`** from the **Actions** tab.
+Because the CI workflow uses a disposable signing key, **uninstall the previous version** on your phone before installing a new APK build.

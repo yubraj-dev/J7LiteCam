@@ -2,7 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- Needed only on Android 6.0–9 (API 23–28) for writing JPEGs into DCIM/J7LiteCam -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Needed only on Android 6.0–9 (API 23–28) for writing MP4s into DCIM/J7LiteCam -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
@@ -12,6 +13,9 @@
         android:required="true" />
     <uses-feature
         android:name="android.hardware.camera.autofocus"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.microphone"
         android:required="false" />
 
     <application
