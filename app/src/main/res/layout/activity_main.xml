@@ -30,10 +30,12 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:ellipsize="end"
             android:fontFamily="monospace"
+            android:maxLines="1"
             android:text="Initializing..."
             android:textColor="#FFE0E0E0"
-            android:textSize="11sp" />
+            android:textSize="10sp" />
 
         <Button
             android:id="@+id/rotButton"

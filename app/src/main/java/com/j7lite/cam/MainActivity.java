@@ -109,15 +109,16 @@ public final class MainActivity extends Activity {
     private final GlVideoPipeline glPipeline = new GlVideoPipeline();
     private Surface glInputSurface;
     private VideoRecorder recorder;
+    private final Object recorderLock = new Object();
 
     private HandlerThread bgThread;
     private Handler bgHandler;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Semaphore cameraOpenCloseLock = new Semaphore(1);
 
-    private boolean surfaceReady = false;
-    private boolean isRecording = false;
-    private boolean isTransitioning = false;
+    private volatile boolean surfaceReady = false;
+    private volatile boolean isRecording = false;
+    private volatile boolean isTransitioning = false;
     private long recStartMs = 0L;
 
     // Video tuning state
@@ -146,10 +147,11 @@ public final class MainActivity extends Activity {
             String audioTag = recorder.hasAudio() ? "MIC" : "NO-MIC";
             metricsText.setText(String.format(
                     Locale.US,
-                    "REC %02d:%02d | %.1fMB | %.1fMbps | %s | %s",
+                    "REC %02d:%02d | %.1fMB | %.1fMbps | %s | %s | %s",
                     mins, secs, mb, mbps,
                     GlVideoPipeline.colorModeLabel(COLOR_MODES[colorModeIndex]),
-                    glPipeline.getStabilizerLabel()
+                    glPipeline.getStabilizerLabel(),
+                    audioTag
             ));
             uiHandler.postDelayed(this, 500);
         }
@@ -244,8 +246,12 @@ public final class MainActivity extends Activity {
                 if (isRecording || isTransitioning || glPipeline.getStabilizerMode() == OpticalStabilizer.MODE_OFF) {
                     return;
                 }
-                final int pxX = Math.round(shiftU * RESOLUTIONS[resIndex][0]);
-                final int pxY = Math.round(shiftV * RESOLUTIONS[resIndex][1]);
+                int deg = PREVIEW_ROTATIONS[rotIndex];
+                boolean isPortrait = (deg == 0 || deg == 180);
+                int refW = isPortrait ? RESOLUTIONS[resIndex][1] : RESOLUTIONS[resIndex][0];
+                int refH = isPortrait ? RESOLUTIONS[resIndex][0] : RESOLUTIONS[resIndex][1];
+                final int pxX = Math.round(shiftU * refW);
+                final int pxY = Math.round(shiftV * refH);
                 uiHandler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -321,14 +327,21 @@ public final class MainActivity extends Activity {
                 if (isRecording || isTransitioning) {
                     return;
                 }
-                resIndex = (resIndex + 1) % RESOLUTIONS.length;
+                int nextIdx = (resIndex + 1) % RESOLUTIONS.length;
+                if (videoInfo != null && !videoInfo.supportsMediaCodecSize(RESOLUTIONS[nextIdx][0], RESOLUTIONS[nextIdx][1])) {
+                    metricsText.setText(RESOLUTIONS[nextIdx][1] + "p not supported by encoder");
+                    return;
+                }
+                resIndex = nextIdx;
                 updateControlLabels();
                 adjustPreviewAspect();
-                glPipeline.updateCaptureSize(RESOLUTIONS[resIndex][0], RESOLUTIONS[resIndex][1]);
                 if (bgHandler != null && cameraDevice != null) {
+                    final int targetW = RESOLUTIONS[resIndex][0];
+                    final int targetH = RESOLUTIONS[resIndex][1];
                     bgHandler.post(new Runnable() {
                         @Override
                         public void run() {
+                            glPipeline.updateCaptureSizeSync(targetW, targetH);
                             startCameraSession();
                         }
                     });
@@ -460,13 +473,12 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        if (isRecording) {
-            endRecordingSync();
-        }
+        uiHandler.removeCallbacks(recTimerRunnable);
         closeCamera();
+        stopBackgroundThread();
+        endRecordingSync();
         glPipeline.release();
         glInputSurface = null;
-        stopBackgroundThread();
         super.onPause();
     }
 
@@ -575,13 +587,13 @@ public final class MainActivity extends Activity {
             if (!videoInfo.supportsMediaCodecSize(RESOLUTIONS[resIndex][0], RESOLUTIONS[resIndex][1])) {
                 resIndex = 1;
             }
-            glPipeline.updateCaptureSize(RESOLUTIONS[resIndex][0], RESOLUTIONS[resIndex][1]);
+            glPipeline.updateCaptureSizeSync(RESOLUTIONS[resIndex][0], RESOLUTIONS[resIndex][1]);
 
             final String report = videoInfo.report;
             uiHandler.post(new Runnable() {
                 @Override
                 public void run() {
-                    infoText.setText(report);
+                    infoText.setText(report + "\n" + glPipeline.getDiagnostics());
                     configureEvSlider();
                     updateControlLabels();
                     adjustPreviewAspect();
@@ -700,8 +712,8 @@ public final class MainActivity extends Activity {
         int h = RESOLUTIONS[resIndex][1];
         int bitrateBps = BITRATES_MBPS[bitrateIndex] * 1_000_000;
         // On SM-G610F GL SurfaceTexture -> MediaCodec path, sensor orientation + 180 (270 deg)
-        // saves portrait MP4 clips upright instead of upside-down.
-        int orientation = (computeVideoOrientation() + 180) % 360;
+        // saves portrait MP4 clips upright at 0 deg preview rotation.
+        int orientation = (computeVideoOrientation() + 180 + PREVIEW_ROTATIONS[rotIndex]) % 360;
         boolean withAudio = hasAudioPermission();
 
         VideoRecorder newRecorder = new VideoRecorder(this, w, h, TARGET_FPS, bitrateBps, orientation, withAudio);
@@ -715,8 +727,10 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        recorder = newRecorder;
-        recorder.startDrainThreads();
+        synchronized (recorderLock) {
+            recorder = newRecorder;
+            recorder.startDrainThreads();
+        }
         // Attach encoder surface directly to the active GL pipeline — zero camera session restart!
         glPipeline.attachEncoderSurface(recSurface, w, h);
 
@@ -731,8 +745,10 @@ public final class MainActivity extends Activity {
                 recButton.setBackgroundColor(0xFF424242);
                 resButton.setEnabled(false);
                 bitrateButton.setEnabled(false);
+                rotButton.setEnabled(false);
                 resButton.setAlpha(0.45f);
                 bitrateButton.setAlpha(0.45f);
+                rotButton.setAlpha(0.45f);
                 recButton.setEnabled(true);
                 statusText.setText(buildStatusLine());
                 uiHandler.post(recTimerRunnable);
@@ -755,12 +771,16 @@ public final class MainActivity extends Activity {
         String savedPath = "";
         long mbFrames = 0;
         double mb = 0;
-        if (recorder != null) {
-            err = recorder.stopAndFinalize();
-            savedPath = recorder.getDisplayPath();
-            mbFrames = recorder.getVideoFramesWritten();
-            mb = recorder.getBytesWritten() / (1024.0 * 1024.0);
+        VideoRecorder finished;
+        synchronized (recorderLock) {
+            finished = recorder;
             recorder = null;
+        }
+        if (finished != null) {
+            err = finished.stopAndFinalize();
+            savedPath = finished.getDisplayPath();
+            mbFrames = finished.getVideoFramesWritten();
+            mb = finished.getBytesWritten() / (1024.0 * 1024.0);
         }
         isRecording = false;
         isTransitioning = false;
@@ -775,8 +795,10 @@ public final class MainActivity extends Activity {
                 recButton.setBackgroundColor(0xFFE53935);
                 resButton.setEnabled(true);
                 bitrateButton.setEnabled(true);
+                rotButton.setEnabled(true);
                 resButton.setAlpha(1.0f);
                 bitrateButton.setAlpha(1.0f);
+                rotButton.setAlpha(1.0f);
                 recButton.setEnabled(true);
                 metricsText.setText(msg);
             }
@@ -786,9 +808,13 @@ public final class MainActivity extends Activity {
     private void endRecordingSync() {
         uiHandler.removeCallbacks(recTimerRunnable);
         glPipeline.detachEncoderSurfaceSync();
-        if (recorder != null) {
-            recorder.stopAndFinalize();
+        VideoRecorder finished;
+        synchronized (recorderLock) {
+            finished = recorder;
             recorder = null;
+        }
+        if (finished != null) {
+            finished.stopAndFinalize();
         }
         isRecording = false;
         isTransitioning = false;
@@ -868,14 +894,14 @@ public final class MainActivity extends Activity {
         final Rect sensor = videoInfo.activeArray;
         float normX = y / (float) viewH;
         float normY = 1.0f - (x / (float) viewW);
-        int cx = Math.round(normX * sensor.width());
-        int cy = Math.round(normY * sensor.height());
+        int cx = sensor.left + Math.round(normX * sensor.width());
+        int cy = sensor.top + Math.round(normY * sensor.height());
         int halfSize = Math.min(sensor.width(), sensor.height()) / 10;
 
-        int left = Math.max(0, cx - halfSize);
-        int top = Math.max(0, cy - halfSize);
-        int right = Math.min(sensor.width(), cx + halfSize);
-        int bottom = Math.min(sensor.height(), cy + halfSize);
+        int left = Math.max(sensor.left, cx - halfSize);
+        int top = Math.max(sensor.top, cy - halfSize);
+        int right = Math.min(sensor.right, cx + halfSize);
+        int bottom = Math.min(sensor.bottom, cy + halfSize);
         final MeteringRectangle rect = new MeteringRectangle(
                 left, top, Math.max(1, right - left), Math.max(1, bottom - top),
                 MeteringRectangle.METERING_WEIGHT_MAX
@@ -968,11 +994,10 @@ public final class MainActivity extends Activity {
     }
 
     private String buildStatusLine() {
-        String level = videoInfo != null ? videoInfo.hardwareLevel : "...";
         return String.format(
                 Locale.US,
-                "%s | %dp | %dM | %s | %s",
-                level, RESOLUTIONS[resIndex][1], BITRATES_MBPS[bitrateIndex],
+                "%dp | %dM | %s | %s",
+                RESOLUTIONS[resIndex][1], BITRATES_MBPS[bitrateIndex],
                 GlVideoPipeline.colorModeLabel(COLOR_MODES[colorModeIndex]),
                 glPipeline.getStabilizerLabel()
         );

@@ -279,19 +279,25 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         return cameraInputSurface;
     }
 
-    void updateCaptureSize(final int width, final int height) {
+    void updateCaptureSizeSync(final int width, final int height) {
         if (glHandler == null) {
             return;
         }
+        final CountDownLatch latch = new CountDownLatch(1);
         glHandler.post(new Runnable() {
             @Override
             public void run() {
-                if (cameraSurfaceTexture != null) {
-                    cameraSurfaceTexture.setDefaultBufferSize(width, height);
+                try {
+                    if (cameraSurfaceTexture != null) {
+                        cameraSurfaceTexture.setDefaultBufferSize(width, height);
+                    }
+                    stabilizer.reset();
+                } finally {
+                    latch.countDown();
                 }
-                stabilizer.reset();
             }
         });
+        awaitLatch(latch, 1000);
     }
 
     void setPreviewSurface(final Surface surface, final int width, final int height) {
@@ -465,6 +471,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
                     identityMatrix, 1.0f, 0.0f, 0.0f
             );
             thumbBuffer.position(0);
+            GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
             GLES20.glReadPixels(
                     0, 0, OpticalStabilizer.THUMB_W, OpticalStabilizer.THUMB_H,
                     GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, thumbBuffer

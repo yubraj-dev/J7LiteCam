@@ -399,6 +399,9 @@ final class VideoRecorder {
                             } else {
                                 audioEncoder.queueInputBuffer(
                                         inIdx, 0, 0, (totalSamplesRead * 1_000_000L) / audioSampleRate, 0);
+                                if (read < 0) {
+                                    Thread.sleep(5);
+                                }
                             }
                         }
                     }
@@ -521,16 +524,25 @@ final class VideoRecorder {
         closeOutputFd();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && outputUri != null) {
-            ContentValues done = new ContentValues();
-            done.put(MediaStore.Video.Media.IS_PENDING, 0);
-            context.getContentResolver().update(outputUri, done, null, null);
-        } else if (outputFile != null && outputFile.exists() && outputFile.length() > 0) {
-            MediaScannerConnection.scanFile(
-                    context,
-                    new String[]{outputFile.getAbsolutePath()},
-                    new String[]{"video/mp4"},
-                    null
-            );
+            if (totalBytesWritten.get() == 0) {
+                context.getContentResolver().delete(outputUri, null, null);
+            } else {
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Video.Media.IS_PENDING, 0);
+                context.getContentResolver().update(outputUri, done, null, null);
+            }
+        } else if (outputFile != null && outputFile.exists()) {
+            if (outputFile.length() == 0) {
+                //noinspection ResultOfMethodCallIgnored
+                outputFile.delete();
+            } else {
+                MediaScannerConnection.scanFile(
+                        context,
+                        new String[]{outputFile.getAbsolutePath()},
+                        new String[]{"video/mp4"},
+                        null
+                );
+            }
         }
     }
 

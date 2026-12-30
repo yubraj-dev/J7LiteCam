@@ -26,6 +26,8 @@ final class OpticalStabilizer {
     private final float[] currColProj = new float[THUMB_W];
     private final float[] tempProjX = new float[THUMB_W];
     private final float[] tempProjY = new float[THUMB_H];
+    private final float[] errorsX = new float[MAX_SEARCH_X * 2 + 1];
+    private final float[] errorsY = new float[MAX_SEARCH_Y * 2 + 1];
 
     private boolean hasPrev = false;
     private int mode = MODE_SOFT;
@@ -137,8 +139,8 @@ final class OpticalStabilizer {
         }
 
         // Estimate inter-frame pixel displacement in thumbnail coordinates
-        float dxPx = estimateShift1D(prevColProj, currColProj, THUMB_W, MAX_SEARCH_X);
-        float dyPx = estimateShift1D(prevRowProj, currRowProj, THUMB_H, MAX_SEARCH_Y);
+        float dxPx = estimateShift1D(prevColProj, currColProj, THUMB_W, MAX_SEARCH_X, errorsX);
+        float dyPx = estimateShift1D(prevRowProj, currRowProj, THUMB_H, MAX_SEARCH_Y, errorsY);
 
         System.arraycopy(currColProj, 0, prevColProj, 0, THUMB_W);
         System.arraycopy(currRowProj, 0, prevRowProj, 0, THUMB_H);
@@ -203,7 +205,7 @@ final class OpticalStabilizer {
      * Finds shift s (in [-maxShift, +maxShift]) minimizing mean SAD between prev[i] and curr[i + s].
      * Uses parabolic interpolation around the best integer shift for smooth sub-pixel accuracy.
      */
-    private static float estimateShift1D(float[] prev, float[] curr, int len, int maxShift) {
+    private static float estimateShift1D(float[] prev, float[] curr, int len, int maxShift, float[] errors) {
         int bestS = 0;
         float bestErr = Float.MAX_VALUE;
         float zeroErr = Float.MAX_VALUE;
@@ -218,7 +220,6 @@ final class OpticalStabilizer {
             return 0f;
         }
 
-        float[] errors = new float[maxShift * 2 + 1];
         for (int s = -maxShift; s <= maxShift; s++) {
             float sum = 0f;
             int count = 0;
