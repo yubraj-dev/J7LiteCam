@@ -15,10 +15,10 @@ final class OpticalStabilizer {
     static final int MODE_SOFT = 1;
     static final int MODE_MAX = 2;
 
-    static final int THUMB_W = 64;
-    static final int THUMB_H = 36;
-    private static final int MAX_SEARCH_X = 7;
-    private static final int MAX_SEARCH_Y = 5;
+    static final int THUMB_W = 36;
+    static final int THUMB_H = 64;
+    private static final int MAX_SEARCH_X = 5;
+    private static final int MAX_SEARCH_Y = 7;
 
     private final float[] prevRowProj = new float[THUMB_H];
     private final float[] prevColProj = new float[THUMB_W];
@@ -94,7 +94,7 @@ final class OpticalStabilizer {
     }
 
     /**
-     * Updates stabilization shift from a tightly packed 64x36 RGBA buffer (luma in R channel).
+     * Updates stabilization shift from a tightly packed 36x64 RGBA buffer (luma in R channel).
      * Row 0 corresponds to v = 0 (bottom of texture), matching OpenGL glReadPixels ordering.
      */
     void processThumbnail(ByteBuffer rgba) {

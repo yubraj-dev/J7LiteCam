@@ -109,6 +109,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
     private final float[] texMatrix = new float[16];
     private final float[] identityMatrix = new float[16];
     private final float[] previewRotMatrix = new float[16];
+    private final float[] encoderRotMatrix = new float[16];
 
     private HandlerThread glThread;
     private Handler glHandler;
@@ -151,6 +152,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
 
     private volatile boolean released = false;
     private volatile int previewRotationDeg = 0;
+    private volatile int encoderRotationDeg = -90;
     private volatile boolean encoderActive = false;
     private volatile int colorMode = COLOR_STD;
     private volatile String lastTexMatrixStr = "pending";
@@ -177,6 +179,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
 
         Matrix.setIdentityM(identityMatrix, 0);
         Matrix.setIdentityM(previewRotMatrix, 0);
+        Matrix.setRotateM(encoderRotMatrix, 0, -90f, 0f, 0f, 1f);
     }
 
     void setShiftListener(ShiftListener listener) {
@@ -242,8 +245,37 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
     }
 
     String getDiagnostics() {
-        return "GL Rot  : " + previewRotationDeg + " deg | View: " + previewWidth + "x" + previewHeight + "\n"
+        return "GL Rot  : " + previewRotationDeg + " deg | EncRot: " + encoderRotationDeg + " deg\n"
+                + "View    : " + previewWidth + "x" + previewHeight + "\n"
                 + "TexMat  : " + lastTexMatrixStr;
+    }
+
+    void attachEncoderSurface(final Surface surface, final int width, final int height, final int rotDeg) {
+        if (glHandler == null) {
+            return;
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        glHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    destroyEncoderSurface();
+                    if (surface != null && surface.isValid() && eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                        int[] attrs = {EGL14.EGL_NONE};
+                        encoderEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, attrs, 0);
+                        encoderWidth = Math.max(1, width);
+                        encoderHeight = Math.max(1, height);
+                        encoderRotationDeg = rotDeg;
+                        Matrix.setRotateM(encoderRotMatrix, 0, rotDeg, 0f, 0f, 1f);
+                        encoderActive = true;
+                        stabilizer.reset();
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            }
+        });
+        awaitLatch(latch, 1500);
     }
 
     /**
@@ -334,32 +366,6 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
             public void run() {
                 try {
                     destroyPreviewSurface();
-                } finally {
-                    latch.countDown();
-                }
-            }
-        });
-        awaitLatch(latch, 1500);
-    }
-
-    void attachEncoderSurface(final Surface surface, final int width, final int height) {
-        if (glHandler == null) {
-            return;
-        }
-        final CountDownLatch latch = new CountDownLatch(1);
-        glHandler.post(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    destroyEncoderSurface();
-                    if (surface != null && surface.isValid() && eglDisplay != EGL14.EGL_NO_DISPLAY) {
-                        int[] attrs = {EGL14.EGL_NONE};
-                        encoderEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, attrs, 0);
-                        encoderWidth = Math.max(1, width);
-                        encoderHeight = Math.max(1, height);
-                        encoderActive = true;
-                        stabilizer.reset();
-                    }
                 } finally {
                     latch.countDown();
                 }
@@ -484,7 +490,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         float shiftU = stabilizer.getShiftU();
         float shiftV = stabilizer.getShiftV();
 
-        // 2. Render stabilized frame to hardware MediaCodec encoder surface (landscape sensor-native)
+        // 2. Render stabilized frame to hardware MediaCodec encoder surface (1920x1080 exact 1:1)
         if (encoderActive && encoderEglSurface != EGL14.EGL_NO_SURFACE) {
             if (EGL14.eglMakeCurrent(eglDisplay, encoderEglSurface, encoderEglSurface, eglContext)) {
                 GLES20.glViewport(0, 0, encoderWidth, encoderHeight);
@@ -492,7 +498,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
                         mainProgram, mainPosLoc, mainTexLoc,
                         mainPosMatLoc, mainTexMatLoc, mainZoomLoc, mainShiftLoc,
                         mainColorModeLoc, colorMode,
-                        identityMatrix, zoom, shiftU, shiftV
+                        encoderRotMatrix, zoom, shiftU, shiftV
                 );
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, timestampNs);
                 EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface);

@@ -64,7 +64,7 @@ public final class MainActivity extends Activity {
             {1920, 1080},
             {1280, 720}
     };
-    private static final int[] BITRATES_MBPS = {17, 30, 50, 70};
+    private static final int[] BITRATES_MBPS = {17, 25, 30, 40};
     private static final int[] PROC_MODES = {
             CameraMetadata.NOISE_REDUCTION_MODE_OFF,
             CameraMetadata.NOISE_REDUCTION_MODE_FAST,
@@ -126,7 +126,7 @@ public final class MainActivity extends Activity {
 
     // Video tuning state
     private int resIndex = 0;      // 1080p default
-    private int bitrateIndex = 1;  // 30 Mbps default (stock is ~17 Mbps)
+    private int bitrateIndex = 2;  // 30 Mbps default (OMX.Exynos.AVC.Encoder max is 40 Mbps)
     private int nrModeIndex = 0;   // OFF default (no waxy smoothing)
     private int edgeModeIndex = 0; // OFF default (no halo sharpening)
     private int stabModeIndex = 1; // SOFT optical stabilizer ON by default
@@ -753,7 +753,12 @@ public final class MainActivity extends Activity {
         int w = RESOLUTIONS[resIndex][0];
         int h = RESOLUTIONS[resIndex][1];
         int bitrateBps = BITRATES_MBPS[bitrateIndex] * 1_000_000;
-        int orientation = computeMuxerOrientationHint();
+        if (videoInfo != null && videoInfo.encoderBitrateRange != null) {
+            bitrateBps = Math.min(bitrateBps, videoInfo.encoderBitrateRange.getUpper());
+        }
+        int effectiveDeg = getEffectiveOrientationDeg();
+        int encRot = computeEncoderRotationDeg(effectiveDeg);
+        int orientation = computeMuxerOrientationHint(effectiveDeg);
         boolean withAudio = hasAudioPermission();
 
         VideoRecorder newRecorder = new VideoRecorder(this, w, h, TARGET_FPS, bitrateBps, orientation, withAudio);
@@ -771,8 +776,8 @@ public final class MainActivity extends Activity {
             recorder = newRecorder;
             recorder.startDrainThreads();
         }
-        // Attach encoder surface directly to the active GL pipeline — zero camera session restart!
-        glPipeline.attachEncoderSurface(recSurface, w, h);
+        // Attach encoder surface with exact 1:1 rotation matching SM-G610F TexMat — zero stretch!
+        glPipeline.attachEncoderSurface(recSurface, w, h, encRot);
 
         isRecording = true;
         isTransitioning = false;
@@ -1074,23 +1079,37 @@ public final class MainActivity extends Activity {
         return isCurrentOrientationLandscape() ? "A·16:9" : "A·9:16";
     }
 
-    /**
-     * Maps physical accelerometer orientation to MediaMuxer orientationHint on SM-G610F GL path:
-     *   0 deg   (portrait upright)      -> 270 deg (plays upright 9:16)
-     *   90 deg  (landscape, left up)    ->   0 deg (plays upright 16:9)
-     *   180 deg (portrait upside-down)  ->  90 deg (plays upright 9:16)
-     *   270 deg (landscape, right up)   -> 180 deg (plays upright 16:9)
-     */
-    private int computeMuxerOrientationHint() {
-        int effectiveDeg;
+    private int getEffectiveOrientationDeg() {
         if (aspectMode == ASPECT_16_9) {
-            effectiveDeg = (deviceOrientDeg == 90) ? 90 : 270;
-        } else if (aspectMode == ASPECT_9_16) {
-            effectiveDeg = (deviceOrientDeg == 180) ? 180 : 0;
-        } else {
-            effectiveDeg = deviceOrientDeg;
+            return (deviceOrientDeg == 90) ? 90 : 270;
         }
-        return (270 + effectiveDeg) % 360;
+        if (aspectMode == ASPECT_9_16) {
+            return (deviceOrientDeg == 180) ? 180 : 0;
+        }
+        return deviceOrientDeg;
+    }
+
+    /**
+     * Exact verified mapping for SM-G610F TexMat [0,-1,-1,0 | 1,1,0,1] into 1920x1080 encoder:
+     *   deg =   0 (9:16 portrait upright)      -> encRot = -90, hint = 270 -> player 1080x1920 upright
+     *   deg =  90 (16:9 landscape, left up)    -> encRot = -90, hint =   0 -> player 1920x1080 upright
+     *   deg = 180 (9:16 portrait upside-down)  -> encRot = -90, hint =  90 -> player 1080x1920 upright
+     *   deg = 270 (16:9 landscape, right up)   -> encRot = +90, hint =   0 -> player 1920x1080 upright
+     * Always maps the 1920px sensor axis onto encoderX(1920) and 1080px onto encoderY(1080) (1.000:1.000).
+     */
+    private static int computeEncoderRotationDeg(int effectiveDeg) {
+        return (effectiveDeg == 270) ? 90 : -90;
+    }
+
+    private static int computeMuxerOrientationHint(int effectiveDeg) {
+        switch (effectiveDeg) {
+            case 0:
+                return 270;
+            case 180:
+                return 90;
+            default:
+                return 0; // 90 and 270 are already baked upright into 1920x1080 pixels!
+        }
     }
 
     private String chooseBackCameraId() throws CameraAccessException {
