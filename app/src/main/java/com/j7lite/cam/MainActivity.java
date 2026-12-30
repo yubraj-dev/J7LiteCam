@@ -640,7 +640,8 @@ public final class MainActivity extends Activity {
             return;
         }
         int deg = PREVIEW_ROTATIONS[rotIndex];
-        boolean isPortraitFrame = (deg == 90 || deg == 270);
+        // On SM-G610F, SurfaceTexture delivers upright 9:16 portrait frames at 0/180 deg.
+        boolean isPortraitFrame = (deg == 0 || deg == 180);
         int contentW = isPortraitFrame ? RESOLUTIONS[resIndex][1] : RESOLUTIONS[resIndex][0];
         int contentH = isPortraitFrame ? RESOLUTIONS[resIndex][0] : RESOLUTIONS[resIndex][1];
         float scale = Math.min((float) parentW / contentW, (float) parentH / contentH);
