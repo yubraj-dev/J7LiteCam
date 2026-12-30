@@ -74,6 +74,11 @@ public final class MainActivity extends Activity {
             OpticalStabilizer.MODE_SOFT,
             OpticalStabilizer.MODE_MAX
     };
+    private static final int[] COLOR_MODES = {
+            GlVideoPipeline.COLOR_STD,
+            GlVideoPipeline.COLOR_FLAT,
+            GlVideoPipeline.COLOR_LOG
+    };
 
     private SurfaceView previewSurface;
     private TextView statusText;
@@ -90,6 +95,7 @@ public final class MainActivity extends Activity {
     private Button stabButton;
     private Button aeLockButton;
     private Button afLockButton;
+    private Button colorButton;
     private Button recButton;
 
     private CameraManager cameraManager;
@@ -118,6 +124,7 @@ public final class MainActivity extends Activity {
     private int nrModeIndex = 0;   // OFF default (no waxy smoothing)
     private int edgeModeIndex = 0; // OFF default (no halo sharpening)
     private int stabModeIndex = 1; // SOFT optical stabilizer ON by default
+    private int colorModeIndex = 0; // STD default (tap top bar to switch FLAT / LOG)
     private boolean aeLocked = false;
     private boolean afLocked = false;
     private int evIndex = 0;       // actual Camera2 EV compensation step index
@@ -136,9 +143,10 @@ public final class MainActivity extends Activity {
             String audioTag = recorder.hasAudio() ? "MIC" : "NO-MIC";
             metricsText.setText(String.format(
                     Locale.US,
-                    "REC %02d:%02d | %.1f MB | %.1f Mbps | %d f | %s | STAB:%s",
-                    mins, secs, mb, mbps, recorder.getVideoFramesWritten(),
-                    audioTag, glPipeline.getStabilizerLabel()
+                    "REC %02d:%02d | %.1fMB | %.1fMbps | %s | %s",
+                    mins, secs, mb, mbps,
+                    GlVideoPipeline.colorModeLabel(COLOR_MODES[colorModeIndex]),
+                    glPipeline.getStabilizerLabel()
             ));
             uiHandler.postDelayed(this, 500);
         }
@@ -216,6 +224,7 @@ public final class MainActivity extends Activity {
         stabButton = findViewById(R.id.stabButton);
         aeLockButton = findViewById(R.id.aeLockButton);
         afLockButton = findViewById(R.id.afLockButton);
+        colorButton = findViewById(R.id.colorButton);
         recButton = findViewById(R.id.recButton);
         Button infoButton = findViewById(R.id.infoButton);
 
@@ -223,6 +232,7 @@ public final class MainActivity extends Activity {
         previewSurface.getHolder().addCallback(surfaceCallback);
 
         glPipeline.setStabilizerMode(STAB_MODES[stabModeIndex]);
+        glPipeline.setColorMode(COLOR_MODES[colorModeIndex]);
         glPipeline.setShiftListener(new GlVideoPipeline.ShiftListener() {
             @Override
             public void onStabilizerShift(final float shiftU, final float shiftV) {
@@ -261,6 +271,25 @@ public final class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 infoPanel.setVisibility(infoPanel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+            }
+        });
+
+        colorButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                colorModeIndex = (colorModeIndex + 1) % COLOR_MODES.length;
+                int mode = COLOR_MODES[colorModeIndex];
+                glPipeline.setColorMode(mode);
+                updateControlLabels();
+                if (!isRecording) {
+                    if (mode == GlVideoPipeline.COLOR_LOG) {
+                        metricsText.setText("LOG active (tip: use 50M/70M + NR:OFF + SH:OFF for grading)");
+                    } else if (mode == GlVideoPipeline.COLOR_FLAT) {
+                        metricsText.setText("FLAT profile active (soft contrast for easy grading)");
+                    } else {
+                        metricsText.setText("STD (Rec.709) color profile active");
+                    }
+                }
             }
         });
 
@@ -893,8 +922,14 @@ public final class MainActivity extends Activity {
         nrButton.setText("NR:" + modeLabel(PROC_MODES[nrModeIndex]));
         edgeButton.setText("SH:" + modeLabel(PROC_MODES[edgeModeIndex]));
         stabButton.setText("STAB:" + glPipeline.getStabilizerLabel());
+        colorButton.setText(GlVideoPipeline.colorModeLabel(COLOR_MODES[colorModeIndex]));
         aeLockButton.setText(aeLocked ? "AE:LOCK" : "AE:AUTO");
         afLockButton.setText(afLocked ? "AF:LOCK" : "AF:CONT");
+
+        int colorBg = COLOR_MODES[colorModeIndex] == GlVideoPipeline.COLOR_LOG
+                ? 0xCC6A1B9A
+                : (COLOR_MODES[colorModeIndex] == GlVideoPipeline.COLOR_FLAT ? 0xCC00838F : 0x44FFFFFF);
+        colorButton.setBackgroundColor(colorBg);
 
         aeLockButton.setBackgroundColor(aeLocked ? 0xCCF57C00 : 0x44FFFFFF);
         afLockButton.setBackgroundColor(afLocked ? 0xCCF57C00 : 0x44FFFFFF);
@@ -909,8 +944,9 @@ public final class MainActivity extends Activity {
         String level = videoInfo != null ? videoInfo.hardwareLevel : "...";
         return String.format(
                 Locale.US,
-                "%s | %dp%d | %dMbps | STAB:%s",
-                level, RESOLUTIONS[resIndex][1], TARGET_FPS, BITRATES_MBPS[bitrateIndex],
+                "%s | %dp | %dM | %s | %s",
+                level, RESOLUTIONS[resIndex][1], BITRATES_MBPS[bitrateIndex],
+                GlVideoPipeline.colorModeLabel(COLOR_MODES[colorModeIndex]),
                 glPipeline.getStabilizerLabel()
         );
     }

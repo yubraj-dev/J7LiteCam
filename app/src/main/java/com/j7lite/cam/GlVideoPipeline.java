@@ -42,13 +42,38 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
             "    vTexCoord = (uTexMatrix * vec4(stabUV, 0.0, 1.0)).xy;\n" +
             "}\n";
 
+    static final int COLOR_STD = 0;
+    static final int COLOR_FLAT = 1;
+    static final int COLOR_LOG = 2;
+
     private static final String FRAGMENT_SHADER =
             "#extension GL_OES_EGL_image_external : require\n" +
             "precision mediump float;\n" +
             "uniform samplerExternalOES sTexture;\n" +
+            "uniform int uColorMode;\n" +
             "varying vec2 vTexCoord;\n" +
+            "vec3 applyFlat(vec3 c) {\n" +
+            "    vec3 lin = pow(max(c, vec3(0.0001)), vec3(2.2));\n" +
+            "    vec3 logc = log(lin * 6.0 + vec3(1.0)) * 0.5138983;\n" +
+            "    logc = logc * 0.88 + vec3(0.04);\n" +
+            "    float luma = dot(logc, vec3(0.2126, 0.7152, 0.0722));\n" +
+            "    return clamp(mix(vec3(luma), logc, 0.78), 0.0, 1.0);\n" +
+            "}\n" +
+            "vec3 applyLog(vec3 c) {\n" +
+            "    vec3 lin = pow(max(c, vec3(0.0001)), vec3(2.2));\n" +
+            "    vec3 logc = log(lin * 24.0 + vec3(1.0)) * 0.3106675;\n" +
+            "    logc = logc * 0.86 + vec3(0.07);\n" +
+            "    float luma = dot(logc, vec3(0.2126, 0.7152, 0.0722));\n" +
+            "    return clamp(mix(vec3(luma), logc, 0.62), 0.0, 1.0);\n" +
+            "}\n" +
             "void main() {\n" +
-            "    gl_FragColor = texture2D(sTexture, vTexCoord);\n" +
+            "    vec3 rgb = texture2D(sTexture, vTexCoord).rgb;\n" +
+            "    if (uColorMode == 1) {\n" +
+            "        rgb = applyFlat(rgb);\n" +
+            "    } else if (uColorMode == 2) {\n" +
+            "        rgb = applyLog(rgb);\n" +
+            "    }\n" +
+            "    gl_FragColor = vec4(rgb, 1.0);\n" +
             "}\n";
 
     private static final String LUMA_FRAGMENT_SHADER =
@@ -107,6 +132,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
     private int mainTexMatLoc;
     private int mainZoomLoc;
     private int mainShiftLoc;
+    private int mainColorModeLoc;
 
     private int lumaProgram;
     private int lumaPosLoc;
@@ -126,6 +152,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
     private volatile boolean released = false;
     private volatile int sensorOrientation = 90;
     private volatile boolean encoderActive = false;
+    private volatile int colorMode = COLOR_STD;
 
     interface ShiftListener {
         void onStabilizerShift(float shiftU, float shiftV);
@@ -174,6 +201,25 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
 
     String getStabilizerLabel() {
         return stabilizer.getModeLabel();
+    }
+
+    void setColorMode(int mode) {
+        this.colorMode = mode;
+    }
+
+    int getColorMode() {
+        return colorMode;
+    }
+
+    static String colorModeLabel(int mode) {
+        switch (mode) {
+            case COLOR_FLAT:
+                return "FLAT";
+            case COLOR_LOG:
+                return "LOG";
+            default:
+                return "STD";
+        }
     }
 
     void setSensorOrientation(final int degrees) {
@@ -397,6 +443,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
             drawQuad(
                     lumaProgram, lumaPosLoc, lumaTexLoc,
                     lumaPosMatLoc, lumaTexMatLoc, lumaZoomLoc, lumaShiftLoc,
+                    -1, COLOR_STD,
                     identityMatrix, 1.0f, 0.0f, 0.0f
             );
             thumbBuffer.position(0);
@@ -419,6 +466,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
                 drawQuad(
                         mainProgram, mainPosLoc, mainTexLoc,
                         mainPosMatLoc, mainTexMatLoc, mainZoomLoc, mainShiftLoc,
+                        mainColorModeLoc, colorMode,
                         identityMatrix, zoom, shiftU, shiftV
                 );
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, timestampNs);
@@ -433,6 +481,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
                 drawQuad(
                         mainProgram, mainPosLoc, mainTexLoc,
                         mainPosMatLoc, mainTexMatLoc, mainZoomLoc, mainShiftLoc,
+                        mainColorModeLoc, colorMode,
                         previewRotMatrix, zoom, shiftU, shiftV
                 );
                 EGL14.eglSwapBuffers(eglDisplay, previewEglSurface);
@@ -457,6 +506,8 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
             int texMatLoc,
             int zoomLoc,
             int shiftLoc,
+            int colorModeLoc,
+            int modeValue,
             float[] posMatrix,
             float zoom,
             float shiftU,
@@ -478,6 +529,9 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glUniformMatrix4fv(texMatLoc, 1, false, texMatrix, 0);
         GLES20.glUniform1f(zoomLoc, zoom);
         GLES20.glUniform2f(shiftLoc, shiftU, shiftV);
+        if (colorModeLoc >= 0) {
+            GLES20.glUniform1i(colorModeLoc, modeValue);
+        }
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
 
@@ -540,6 +594,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         mainTexMatLoc = GLES20.glGetUniformLocation(mainProgram, "uTexMatrix");
         mainZoomLoc = GLES20.glGetUniformLocation(mainProgram, "uZoom");
         mainShiftLoc = GLES20.glGetUniformLocation(mainProgram, "uShift");
+        mainColorModeLoc = GLES20.glGetUniformLocation(mainProgram, "uColorMode");
 
         lumaProgram = linkProgram(VERTEX_SHADER, LUMA_FRAGMENT_SHADER);
         lumaPosLoc = GLES20.glGetAttribLocation(lumaProgram, "aPosition");
