@@ -150,9 +150,10 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
     private Surface cameraInputSurface;
 
     private volatile boolean released = false;
-    private volatile int sensorOrientation = 90;
+    private volatile int previewRotationDeg = 0;
     private volatile boolean encoderActive = false;
     private volatile int colorMode = COLOR_STD;
+    private volatile String lastTexMatrixStr = "pending";
 
     interface ShiftListener {
         void onStabilizerShift(float shiftU, float shiftV);
@@ -175,7 +176,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         ).order(ByteOrder.nativeOrder());
 
         Matrix.setIdentityM(identityMatrix, 0);
-        Matrix.setRotateM(previewRotMatrix, 0, -90f, 0f, 0f, 1f);
+        Matrix.setIdentityM(previewRotMatrix, 0);
     }
 
     void setShiftListener(ShiftListener listener) {
@@ -222,18 +223,27 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         }
     }
 
-    void setSensorOrientation(final int degrees) {
-        sensorOrientation = degrees;
+    void setPreviewRotation(final int degrees) {
+        previewRotationDeg = degrees;
         if (glHandler != null) {
             glHandler.post(new Runnable() {
                 @Override
                 public void run() {
-                    Matrix.setRotateM(previewRotMatrix, 0, -degrees, 0f, 0f, 1f);
+                    Matrix.setRotateM(previewRotMatrix, 0, degrees, 0f, 0f, 1f);
                 }
             });
         } else {
-            Matrix.setRotateM(previewRotMatrix, 0, -degrees, 0f, 0f, 1f);
+            Matrix.setRotateM(previewRotMatrix, 0, degrees, 0f, 0f, 1f);
         }
+    }
+
+    int getPreviewRotation() {
+        return previewRotationDeg;
+    }
+
+    String getDiagnostics() {
+        return "GL Rot  : " + previewRotationDeg + " deg | View: " + previewWidth + "x" + previewHeight + "\n"
+                + "TexMat  : " + lastTexMatrixStr;
     }
 
     /**
@@ -434,6 +444,14 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
             return;
         }
         cameraSurfaceTexture.getTransformMatrix(texMatrix);
+        if ("pending".equals(lastTexMatrixStr)) {
+            lastTexMatrixStr = String.format(
+                    java.util.Locale.US,
+                    "[%.2f,%.2f,%.2f,%.2f | %.2f,%.2f,%.2f,%.2f]",
+                    texMatrix[0], texMatrix[1], texMatrix[4], texMatrix[5],
+                    texMatrix[12], texMatrix[13], texMatrix[14], texMatrix[15]
+            );
+        }
         long timestampNs = cameraSurfaceTexture.getTimestamp();
 
         // 1. Optical motion estimation on tiny 64x36 GPU luma thumbnail

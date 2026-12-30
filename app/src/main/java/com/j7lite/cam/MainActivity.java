@@ -79,6 +79,7 @@ public final class MainActivity extends Activity {
             GlVideoPipeline.COLOR_FLAT,
             GlVideoPipeline.COLOR_LOG
     };
+    private static final int[] PREVIEW_ROTATIONS = {0, 90, 180, 270};
 
     private SurfaceView previewSurface;
     private TextView statusText;
@@ -95,6 +96,7 @@ public final class MainActivity extends Activity {
     private Button stabButton;
     private Button aeLockButton;
     private Button afLockButton;
+    private Button rotButton;
     private Button colorButton;
     private Button recButton;
 
@@ -125,6 +127,7 @@ public final class MainActivity extends Activity {
     private int edgeModeIndex = 0; // OFF default (no halo sharpening)
     private int stabModeIndex = 1; // SOFT optical stabilizer ON by default
     private int colorModeIndex = 0; // STD default (tap top bar to switch FLAT / LOG)
+    private int rotIndex = 0;      // 0 deg default (fixes 90-deg sideways preview on SM-G610F)
     private boolean aeLocked = false;
     private boolean afLocked = false;
     private int evIndex = 0;       // actual Camera2 EV compensation step index
@@ -224,6 +227,7 @@ public final class MainActivity extends Activity {
         stabButton = findViewById(R.id.stabButton);
         aeLockButton = findViewById(R.id.aeLockButton);
         afLockButton = findViewById(R.id.afLockButton);
+        rotButton = findViewById(R.id.rotButton);
         colorButton = findViewById(R.id.colorButton);
         recButton = findViewById(R.id.recButton);
         Button infoButton = findViewById(R.id.infoButton);
@@ -233,6 +237,7 @@ public final class MainActivity extends Activity {
 
         glPipeline.setStabilizerMode(STAB_MODES[stabModeIndex]);
         glPipeline.setColorMode(COLOR_MODES[colorModeIndex]);
+        glPipeline.setPreviewRotation(PREVIEW_ROTATIONS[rotIndex]);
         glPipeline.setShiftListener(new GlVideoPipeline.ShiftListener() {
             @Override
             public void onStabilizerShift(final float shiftU, final float shiftV) {
@@ -270,7 +275,24 @@ public final class MainActivity extends Activity {
         infoButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                infoPanel.setVisibility(infoPanel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                if (infoPanel.getVisibility() == View.VISIBLE) {
+                    infoPanel.setVisibility(View.GONE);
+                } else {
+                    String base = videoInfo != null ? videoInfo.report : "Camera loading...";
+                    infoText.setText(base + "\n" + glPipeline.getDiagnostics());
+                    infoPanel.setVisibility(View.VISIBLE);
+                }
+            }
+        });
+
+        rotButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                rotIndex = (rotIndex + 1) % PREVIEW_ROTATIONS.length;
+                int deg = PREVIEW_ROTATIONS[rotIndex];
+                glPipeline.setPreviewRotation(deg);
+                updateControlLabels();
+                adjustPreviewAspect();
             }
         });
 
@@ -545,7 +567,7 @@ public final class MainActivity extends Activity {
 
             CameraCharacteristics chars = cameraManager.getCameraCharacteristics(cameraId);
             videoInfo = CameraVideoInfo.inspect(this, cameraId, chars);
-            glPipeline.setSensorOrientation(videoInfo.sensorOrientation);
+            glPipeline.setPreviewRotation(PREVIEW_ROTATIONS[rotIndex]);
 
             nrModeIndex = findPreferredModeIndex(true);
             edgeModeIndex = findPreferredModeIndex(false);
@@ -617,9 +639,10 @@ public final class MainActivity extends Activity {
         if (parentW <= 0 || parentH <= 0) {
             return;
         }
-        // Locked portrait UI; video buffers are landscape (16:9).
-        int contentW = RESOLUTIONS[resIndex][1];
-        int contentH = RESOLUTIONS[resIndex][0];
+        int deg = PREVIEW_ROTATIONS[rotIndex];
+        boolean isPortraitFrame = (deg == 90 || deg == 270);
+        int contentW = isPortraitFrame ? RESOLUTIONS[resIndex][1] : RESOLUTIONS[resIndex][0];
+        int contentH = isPortraitFrame ? RESOLUTIONS[resIndex][0] : RESOLUTIONS[resIndex][1];
         float scale = Math.min((float) parentW / contentW, (float) parentH / contentH);
         int targetW = Math.round(contentW * scale);
         int targetH = Math.round(contentH * scale);
@@ -922,6 +945,7 @@ public final class MainActivity extends Activity {
         nrButton.setText("NR:" + modeLabel(PROC_MODES[nrModeIndex]));
         edgeButton.setText("SH:" + modeLabel(PROC_MODES[edgeModeIndex]));
         stabButton.setText("STAB:" + glPipeline.getStabilizerLabel());
+        rotButton.setText(PREVIEW_ROTATIONS[rotIndex] + "°");
         colorButton.setText(GlVideoPipeline.colorModeLabel(COLOR_MODES[colorModeIndex]));
         aeLockButton.setText(aeLocked ? "AE:LOCK" : "AE:AUTO");
         afLockButton.setText(afLocked ? "AF:LOCK" : "AF:CONT");
