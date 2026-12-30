@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">J7LiteCam</string>
+    <string name="capture_burst">STACK 4</string>
+    <string name="burst_2">2x</string>
+    <string name="burst_4">4x</string>
+    <string name="burst_8">8x</string>
+    <string name="info_toggle">INFO</string>
+    <string name="grant_permission">Camera permission is required to preview and capture frames.</string>
+</resources>

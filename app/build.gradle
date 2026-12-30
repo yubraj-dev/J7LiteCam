@@ -1,0 +1,67 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "com.j7lite.cam"
+    compileSdk 34
+
+    if (project.hasProperty("ndkVersionOverride")) {
+        ndkVersion project.property("ndkVersionOverride").toString()
+    }
+
+    defaultConfig {
+        applicationId "com.j7lite.cam"
+        minSdk 23          // Galaxy J7 Prime ships on Android 6.0 (API 23)
+        targetSdk 34
+        versionCode 1
+        versionName "0.1.0"
+
+        // J7 Prime (Exynos 7870) often runs 32-bit armeabi-v7a on stock Android 6–8.1.
+        // Including arm64-v8a covers 64-bit custom ROMs and newer devices too.
+        ndk {
+            abiFilters "armeabi-v7a", "arm64-v8a"
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_STL=none"
+                cppFlags "-std=c++17", "-O3", "-fno-exceptions", "-fno-rtti", "-ffast-math", "-fvisibility=hidden"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+}
+
+// Intentionally zero runtime dependencies (no AndroidX / AppCompat / Compose)
+// to keep APK size minimal and memory usage low on 3 GB RAM devices.
+dependencies {
+}
