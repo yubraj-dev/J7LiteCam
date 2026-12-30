@@ -1,6 +1,9 @@
 package com.j7lite.cam;
 
+import android.content.Context;
 import android.graphics.Rect;
+import android.hardware.Sensor;
+import android.hardware.SensorManager;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.params.StreamConfigurationMap;
@@ -77,7 +80,11 @@ final class CameraVideoInfo {
         this.report = report;
     }
 
-    static CameraVideoInfo inspect(String cameraId, CameraCharacteristics chars) {
+    static CameraVideoInfo inspect(Context context, String cameraId, CameraCharacteristics chars) {
+        SensorManager sm = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        boolean hasGyro = sm != null && sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null;
+        boolean hasAccel = sm != null && sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null;
+
         Integer hwLevel = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
         String hwName = formatHardwareLevel(hwLevel);
 
@@ -148,6 +155,9 @@ final class CameraVideoInfo {
         sb.append("EdgeMode: ").append(formatProcessingModes(edgeModes)).append('\n');
         sb.append("EIS     : ").append(supportsEis ? "YES" : "NO")
                 .append(" | AE Lock: ").append(supportsAeLock ? "YES" : "NO").append('\n');
+        sb.append("Sensors : Gyro:").append(hasGyro ? "YES" : "NO")
+                .append(" | Accel:").append(hasAccel ? "YES" : "NO").append('\n');
+        sb.append("StabEng : Optical GPU EIS (no gyro needed)\n");
         sb.append("Touch AF: ").append(afReg > 0 ? "YES" : "NO")
                 .append(" | AE Reg: ").append(aeReg > 0 ? "YES" : "NO").append('\n');
         if (evRange != null && evStep != null) {

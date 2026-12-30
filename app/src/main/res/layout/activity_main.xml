@@ -178,15 +178,16 @@
                 android:textSize="10sp" />
 
             <Button
-                android:id="@+id/eisButton"
+                android:id="@+id/stabButton"
                 android:layout_width="0dp"
                 android:layout_height="38dp"
                 android:layout_weight="1"
-                android:background="#33FFFFFF"
+                android:background="#CC2E7D32"
                 android:padding="2dp"
-                android:text="EIS:OFF"
-                android:textColor="#FFCCCCCC"
-                android:textSize="10sp" />
+                android:text="STAB:SOFT"
+                android:textColor="#FFFFFFFF"
+                android:textSize="9sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <!-- Primary action row: AE Lock | REC/STOP | AF Lock -->

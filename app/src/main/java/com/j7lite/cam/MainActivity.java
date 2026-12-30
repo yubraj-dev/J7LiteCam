@@ -21,7 +21,6 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Range;
-import android.util.Size;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -48,9 +47,13 @@ import java.util.concurrent.TimeUnit;
 /**
  * Ultra-lightweight Pro Video camera for Samsung Galaxy J7 Prime (SM-G610F, Android 8.1 LIMITED).
  *
- * Uses zero-copy Camera2 -> hardware MediaCodec H.264 -> MediaMuxer recording with direct
- * control over bitrate, noise reduction (disable waxy smoothing), edge sharpening (remove halos),
- * EV compensation, AE/AF lock, tap-to-focus, and EIS.
+ * Pipeline:
+ *   Camera2 -> SurfaceTexture -> OpenGL ES 2.0 Optical Stabilizer (no gyroscope needed!)
+ *     -> stabilized portrait SurfaceView preview
+ *     -> zero-copy hardware MediaCodec H.264 -> MediaMuxer MP4
+ *
+ * Because Camera2 always targets the GL SurfaceTexture, pressing REC/STOP never tears down the
+ * camera session—recording starts and stops instantly with zero viewfinder glitch.
  */
 public final class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 2001;
@@ -66,6 +69,11 @@ public final class MainActivity extends Activity {
             CameraMetadata.NOISE_REDUCTION_MODE_FAST,
             CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
     };
+    private static final int[] STAB_MODES = {
+            OpticalStabilizer.MODE_OFF,
+            OpticalStabilizer.MODE_SOFT,
+            OpticalStabilizer.MODE_MAX
+    };
 
     private SurfaceView previewSurface;
     private TextView statusText;
@@ -79,7 +87,7 @@ public final class MainActivity extends Activity {
     private Button bitrateButton;
     private Button nrButton;
     private Button edgeButton;
-    private Button eisButton;
+    private Button stabButton;
     private Button aeLockButton;
     private Button afLockButton;
     private Button recButton;
@@ -89,7 +97,9 @@ public final class MainActivity extends Activity {
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
     private CaptureRequest.Builder activeRequestBuilder;
-    private Surface recordSurface;
+
+    private final GlVideoPipeline glPipeline = new GlVideoPipeline();
+    private Surface glInputSurface;
     private VideoRecorder recorder;
 
     private HandlerThread bgThread;
@@ -107,7 +117,7 @@ public final class MainActivity extends Activity {
     private int bitrateIndex = 1;  // 30 Mbps default (stock is ~17 Mbps)
     private int nrModeIndex = 0;   // OFF default (no waxy smoothing)
     private int edgeModeIndex = 0; // OFF default (no halo sharpening)
-    private boolean eisEnabled = false;
+    private int stabModeIndex = 1; // SOFT optical stabilizer ON by default
     private boolean aeLocked = false;
     private boolean afLocked = false;
     private int evIndex = 0;       // actual Camera2 EV compensation step index
@@ -126,8 +136,9 @@ public final class MainActivity extends Activity {
             String audioTag = recorder.hasAudio() ? "MIC" : "NO-MIC";
             metricsText.setText(String.format(
                     Locale.US,
-                    "REC %02d:%02d | %.1f MB | %.1f Mbps | %d f | %s",
-                    mins, secs, mb, mbps, recorder.getVideoFramesWritten(), audioTag
+                    "REC %02d:%02d | %.1f MB | %.1f Mbps | %d f | %s | STAB:%s",
+                    mins, secs, mb, mbps, recorder.getVideoFramesWritten(),
+                    audioTag, glPipeline.getStabilizerLabel()
             ));
             uiHandler.postDelayed(this, 500);
         }
@@ -137,17 +148,25 @@ public final class MainActivity extends Activity {
         @Override
         public void surfaceCreated(SurfaceHolder holder) {
             surfaceReady = true;
-            tryOpenCamera();
+            if (glInputSurface != null) {
+                adjustPreviewAspect();
+            }
         }
 
         @Override
         public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-            adjustPreviewAspect();
+            if (glInputSurface != null) {
+                glPipeline.setPreviewSurface(holder.getSurface(), width, height);
+            }
+            if (cameraDevice == null && hasCameraAndStoragePermissions()) {
+                tryOpenCamera();
+            }
         }
 
         @Override
         public void surfaceDestroyed(SurfaceHolder holder) {
             surfaceReady = false;
+            glPipeline.clearPreviewSurfaceSync();
         }
     };
 
@@ -156,7 +175,7 @@ public final class MainActivity extends Activity {
         public void onOpened(CameraDevice camera) {
             cameraOpenCloseLock.release();
             cameraDevice = camera;
-            startPreviewOnlySession();
+            startCameraSession();
         }
 
         @Override
@@ -194,7 +213,7 @@ public final class MainActivity extends Activity {
         bitrateButton = findViewById(R.id.bitrateButton);
         nrButton = findViewById(R.id.nrButton);
         edgeButton = findViewById(R.id.edgeButton);
-        eisButton = findViewById(R.id.eisButton);
+        stabButton = findViewById(R.id.stabButton);
         aeLockButton = findViewById(R.id.aeLockButton);
         afLockButton = findViewById(R.id.afLockButton);
         recButton = findViewById(R.id.recButton);
@@ -202,6 +221,30 @@ public final class MainActivity extends Activity {
 
         cameraManager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
         previewSurface.getHolder().addCallback(surfaceCallback);
+
+        glPipeline.setStabilizerMode(STAB_MODES[stabModeIndex]);
+        glPipeline.setShiftListener(new GlVideoPipeline.ShiftListener() {
+            @Override
+            public void onStabilizerShift(final float shiftU, final float shiftV) {
+                if (isRecording || isTransitioning || glPipeline.getStabilizerMode() == OpticalStabilizer.MODE_OFF) {
+                    return;
+                }
+                final int pxX = Math.round(shiftU * RESOLUTIONS[resIndex][0]);
+                final int pxY = Math.round(shiftV * RESOLUTIONS[resIndex][1]);
+                uiHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!isRecording && !isTransitioning) {
+                            metricsText.setText(String.format(
+                                    Locale.US,
+                                    "STAB:%s active (%+d, %+d px) | Tap to focus",
+                                    glPipeline.getStabilizerLabel(), pxX, pxY
+                            ));
+                        }
+                    }
+                });
+            }
+        });
 
         previewSurface.setOnTouchListener(new View.OnTouchListener() {
             @Override
@@ -229,12 +272,13 @@ public final class MainActivity extends Activity {
                 }
                 resIndex = (resIndex + 1) % RESOLUTIONS.length;
                 updateControlLabels();
+                adjustPreviewAspect();
+                glPipeline.updateCaptureSize(RESOLUTIONS[resIndex][0], RESOLUTIONS[resIndex][1]);
                 if (bgHandler != null && cameraDevice != null) {
                     bgHandler.post(new Runnable() {
                         @Override
                         public void run() {
-                            applyPreviewFixedSize();
-                            startPreviewOnlySession();
+                            startCameraSession();
                         }
                     });
                 }
@@ -270,16 +314,16 @@ public final class MainActivity extends Activity {
             }
         });
 
-        eisButton.setOnClickListener(new View.OnClickListener() {
+        stabButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (videoInfo == null || !videoInfo.supportsEis) {
-                    metricsText.setText("EIS not supported on this device");
-                    return;
-                }
-                eisEnabled = !eisEnabled;
+                stabModeIndex = (stabModeIndex + 1) % STAB_MODES.length;
+                glPipeline.setStabilizerMode(STAB_MODES[stabModeIndex]);
                 updateControlLabels();
                 pushRepeatingSettings();
+                if (!isRecording && STAB_MODES[stabModeIndex] == OpticalStabilizer.MODE_OFF) {
+                    metricsText.setText("Stabilizer OFF (full uncropped view)");
+                }
             }
         });
 
@@ -357,9 +401,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         startBackgroundThread();
         if (hasCameraAndStoragePermissions()) {
-            if (surfaceReady) {
-                tryOpenCamera();
-            }
+            initGlAndOpenIfReady();
         } else {
             requestRequiredPermissions();
         }
@@ -371,8 +413,29 @@ public final class MainActivity extends Activity {
             endRecordingSync();
         }
         closeCamera();
+        glPipeline.release();
+        glInputSurface = null;
         stopBackgroundThread();
         super.onPause();
+    }
+
+    private void initGlAndOpenIfReady() {
+        if (glInputSurface == null) {
+            try {
+                glInputSurface = glPipeline.start(RESOLUTIONS[resIndex][0], RESOLUTIONS[resIndex][1]);
+            } catch (RuntimeException e) {
+                updateStatus("GL init failed: " + e.getMessage());
+                return;
+            }
+        }
+        if (surfaceReady && previewSurface.getWidth() > 0 && previewSurface.getHeight() > 0) {
+            glPipeline.setPreviewSurface(
+                    previewSurface.getHolder().getSurface(),
+                    previewSurface.getWidth(),
+                    previewSurface.getHeight()
+            );
+            tryOpenCamera();
+        }
     }
 
     private boolean hasCameraAndStoragePermissions() {
@@ -403,9 +466,7 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         if (requestCode == REQ_PERMISSIONS) {
             if (hasCameraAndStoragePermissions()) {
-                if (surfaceReady) {
-                    tryOpenCamera();
-                }
+                initGlAndOpenIfReady();
             } else {
                 updateStatus(getString(R.string.grant_permission));
                 Toast.makeText(this, R.string.grant_permission, Toast.LENGTH_LONG).show();
@@ -441,7 +502,7 @@ public final class MainActivity extends Activity {
         if (cameraManager == null || !hasCameraAndStoragePermissions() || !surfaceReady || bgHandler == null) {
             return;
         }
-        if (cameraDevice != null) {
+        if (cameraDevice != null || glInputSurface == null) {
             return;
         }
 
@@ -454,16 +515,16 @@ public final class MainActivity extends Activity {
             }
 
             CameraCharacteristics chars = cameraManager.getCameraCharacteristics(cameraId);
-            videoInfo = CameraVideoInfo.inspect(cameraId, chars);
+            videoInfo = CameraVideoInfo.inspect(this, cameraId, chars);
+            glPipeline.setSensorOrientation(videoInfo.sensorOrientation);
 
-            // Pick best available starting NR / Edge modes (prefer OFF to stop waxy smoothing & halos)
             nrModeIndex = findPreferredModeIndex(true);
             edgeModeIndex = findPreferredModeIndex(false);
 
-            // Pick 1080p if supported by MediaCodec, else 720p
             if (!videoInfo.supportsMediaCodecSize(RESOLUTIONS[resIndex][0], RESOLUTIONS[resIndex][1])) {
                 resIndex = 1;
             }
+            glPipeline.updateCaptureSize(RESOLUTIONS[resIndex][0], RESOLUTIONS[resIndex][1]);
 
             final String report = videoInfo.report;
             uiHandler.post(new Runnable() {
@@ -472,7 +533,7 @@ public final class MainActivity extends Activity {
                     infoText.setText(report);
                     configureEvSlider();
                     updateControlLabels();
-                    applyPreviewFixedSize();
+                    adjustPreviewAspect();
                 }
             });
 
@@ -520,18 +581,6 @@ public final class MainActivity extends Activity {
         evLabel.setText(String.format(Locale.US, "EV %+.1f", evValue));
     }
 
-    private void applyPreviewFixedSize() {
-        final int w = RESOLUTIONS[resIndex][0];
-        final int h = RESOLUTIONS[resIndex][1];
-        uiHandler.post(new Runnable() {
-            @Override
-            public void run() {
-                previewSurface.getHolder().setFixedSize(w, h);
-                adjustPreviewAspect();
-            }
-        });
-    }
-
     private void adjustPreviewAspect() {
         View parent = (View) previewSurface.getParent();
         int parentW = parent.getWidth();
@@ -547,50 +596,52 @@ public final class MainActivity extends Activity {
         int targetH = Math.round(contentH * scale);
 
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) previewSurface.getLayoutParams();
-        lp.width = targetW;
-        lp.height = targetH;
-        lp.gravity = Gravity.CENTER;
-        previewSurface.setLayoutParams(lp);
+        if (lp.width != targetW || lp.height != targetH) {
+            lp.width = targetW;
+            lp.height = targetH;
+            lp.gravity = Gravity.CENTER;
+            previewSurface.setLayoutParams(lp);
+        }
     }
 
-    private void startPreviewOnlySession() {
-        if (cameraDevice == null || !surfaceReady || bgHandler == null) {
+    private void startCameraSession() {
+        if (cameraDevice == null || glInputSurface == null || bgHandler == null) {
             return;
         }
         closeCaptureSession();
         try {
-            Surface preview = previewSurface.getHolder().getSurface();
-            activeRequestBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-            activeRequestBuilder.addTarget(preview);
+            activeRequestBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+            activeRequestBuilder.addTarget(glInputSurface);
             applyTuningToBuilder(activeRequestBuilder);
 
-            cameraDevice.createCaptureSession(Arrays.asList(preview), new CameraCaptureSession.StateCallback() {
-                @Override
-                public void onConfigured(CameraCaptureSession session) {
-                    if (cameraDevice == null) {
-                        return;
-                    }
-                    captureSession = session;
-                    pushRepeatingSettings();
-                    updateStatus(buildStatusLine());
-                }
+            cameraDevice.createCaptureSession(Arrays.asList(glInputSurface),
+                    new CameraCaptureSession.StateCallback() {
+                        @Override
+                        public void onConfigured(CameraCaptureSession session) {
+                            if (cameraDevice == null) {
+                                return;
+                            }
+                            captureSession = session;
+                            pushRepeatingSettings();
+                            updateStatus(buildStatusLine());
+                        }
 
-                @Override
-                public void onConfigureFailed(CameraCaptureSession session) {
-                    updateStatus("Preview session failed");
-                }
-            }, bgHandler);
+                        @Override
+                        public void onConfigureFailed(CameraCaptureSession session) {
+                            updateStatus("Camera session failed");
+                        }
+                    }, bgHandler);
         } catch (CameraAccessException e) {
-            updateStatus("Preview error: " + e.getMessage());
+            updateStatus("Session error: " + e.getMessage());
         }
     }
 
     private void beginRecording() {
-        if (cameraDevice == null || !surfaceReady || isRecording || isTransitioning) {
+        if (cameraDevice == null || glInputSurface == null || isRecording || isTransitioning) {
             return;
         }
         isTransitioning = true;
-        setUiTransitionState(true, "Starting hardware H.264 encoder...");
+        setUiTransitionState(true, "Starting stabilized H.264 encoder...");
 
         int w = RESOLUTIONS[resIndex][0];
         int h = RESOLUTIONS[resIndex][1];
@@ -599,9 +650,9 @@ public final class MainActivity extends Activity {
         boolean withAudio = hasAudioPermission();
 
         VideoRecorder newRecorder = new VideoRecorder(this, w, h, TARGET_FPS, bitrateBps, orientation, withAudio);
-        Surface recSurf;
+        Surface recSurface;
         try {
-            recSurf = newRecorder.prepare();
+            recSurface = newRecorder.prepare();
         } catch (IOException | RuntimeException e) {
             newRecorder.abort();
             isTransitioning = false;
@@ -610,70 +661,28 @@ public final class MainActivity extends Activity {
         }
 
         recorder = newRecorder;
-        recordSurface = recSurf;
-        closeCaptureSession();
+        recorder.startDrainThreads();
+        // Attach encoder surface directly to the active GL pipeline — zero camera session restart!
+        glPipeline.attachEncoderSurface(recSurface, w, h);
 
-        try {
-            Surface preview = previewSurface.getHolder().getSurface();
-            activeRequestBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-            activeRequestBuilder.addTarget(preview);
-            activeRequestBuilder.addTarget(recordSurface);
-            applyTuningToBuilder(activeRequestBuilder);
-
-            cameraDevice.createCaptureSession(Arrays.asList(preview, recordSurface),
-                    new CameraCaptureSession.StateCallback() {
-                        @Override
-                        public void onConfigured(CameraCaptureSession session) {
-                            if (cameraDevice == null || recorder == null) {
-                                isTransitioning = false;
-                                return;
-                            }
-                            captureSession = session;
-                            try {
-                                session.setRepeatingRequest(activeRequestBuilder.build(), null, bgHandler);
-                                recorder.startDrainThreads();
-                                isRecording = true;
-                                isTransitioning = false;
-                                recStartMs = SystemClock.elapsedRealtime();
-                                uiHandler.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        recButton.setText(R.string.rec_stop);
-                                        recButton.setBackgroundColor(0xFF424242);
-                                        resButton.setEnabled(false);
-                                        bitrateButton.setEnabled(false);
-                                        resButton.setAlpha(0.45f);
-                                        bitrateButton.setAlpha(0.45f);
-                                        recButton.setEnabled(true);
-                                        statusText.setText(buildStatusLine());
-                                        uiHandler.post(recTimerRunnable);
-                                    }
-                                });
-                            } catch (CameraAccessException e) {
-                                abortFailedRecording("Failed to start recording: " + e.getMessage());
-                            }
-                        }
-
-                        @Override
-                        public void onConfigureFailed(CameraCaptureSession session) {
-                            abortFailedRecording("Camera rejected " + w + "x" + h + " record session");
-                        }
-                    }, bgHandler);
-        } catch (CameraAccessException e) {
-            abortFailedRecording("Record session error: " + e.getMessage());
-        }
-    }
-
-    private void abortFailedRecording(String reason) {
-        if (recorder != null) {
-            recorder.abort();
-            recorder = null;
-        }
-        recordSurface = null;
-        isRecording = false;
+        isRecording = true;
         isTransitioning = false;
-        setUiTransitionState(false, reason);
-        startPreviewOnlySession();
+        recStartMs = SystemClock.elapsedRealtime();
+
+        uiHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                recButton.setText(R.string.rec_stop);
+                recButton.setBackgroundColor(0xFF424242);
+                resButton.setEnabled(false);
+                bitrateButton.setEnabled(false);
+                resButton.setAlpha(0.45f);
+                bitrateButton.setAlpha(0.45f);
+                recButton.setEnabled(true);
+                statusText.setText(buildStatusLine());
+                uiHandler.post(recTimerRunnable);
+            }
+        });
     }
 
     private void endRecording() {
@@ -684,8 +693,8 @@ public final class MainActivity extends Activity {
         uiHandler.removeCallbacks(recTimerRunnable);
         setUiTransitionState(true, "Finalizing MP4...");
 
-        // Stop Camera2 from sending frames to recordSurface before signaling EOS.
-        closeCaptureSession();
+        // Detach encoder EGLSurface first so GL stops swapping frames before EOS.
+        glPipeline.detachEncoderSurfaceSync();
 
         String err = null;
         String savedPath = "";
@@ -698,7 +707,6 @@ public final class MainActivity extends Activity {
             mb = recorder.getBytesWritten() / (1024.0 * 1024.0);
             recorder = null;
         }
-        recordSurface = null;
         isRecording = false;
         isTransitioning = false;
 
@@ -718,18 +726,15 @@ public final class MainActivity extends Activity {
                 metricsText.setText(msg);
             }
         });
-
-        startPreviewOnlySession();
     }
 
     private void endRecordingSync() {
         uiHandler.removeCallbacks(recTimerRunnable);
-        closeCaptureSession();
+        glPipeline.detachEncoderSurfaceSync();
         if (recorder != null) {
             recorder.stopAndFinalize();
             recorder = null;
         }
-        recordSurface = null;
         isRecording = false;
         isTransitioning = false;
     }
@@ -761,9 +766,11 @@ public final class MainActivity extends Activity {
                 builder.set(CaptureRequest.EDGE_MODE, edgeMode);
             }
 
+            // Enable Camera2 HAL EIS as well if the device happens to advertise it
             if (videoInfo.supportsEis) {
+                boolean halEis = STAB_MODES[stabModeIndex] != OpticalStabilizer.MODE_OFF;
                 builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                        eisEnabled ? CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                        halEis ? CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
                                 : CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
             }
         }
@@ -804,7 +811,6 @@ public final class MainActivity extends Activity {
         }
 
         final Rect sensor = videoInfo.activeArray;
-        // Map portrait view touch (x, y) into landscape 90-deg sensor coordinates
         float normX = y / (float) viewH;
         float normY = 1.0f - (x / (float) viewW);
         int cx = Math.round(normX * sensor.width());
@@ -864,7 +870,7 @@ public final class MainActivity extends Activity {
                 return i;
             }
         }
-        return 1; // FAST fallback
+        return 1;
     }
 
     private int nextSupportedModeIndex(int current, boolean isNr) {
@@ -886,13 +892,16 @@ public final class MainActivity extends Activity {
         bitrateButton.setText(BITRATES_MBPS[bitrateIndex] + "M");
         nrButton.setText("NR:" + modeLabel(PROC_MODES[nrModeIndex]));
         edgeButton.setText("SH:" + modeLabel(PROC_MODES[edgeModeIndex]));
-        eisButton.setText(eisEnabled ? "EIS:ON" : "EIS:OFF");
+        stabButton.setText("STAB:" + glPipeline.getStabilizerLabel());
         aeLockButton.setText(aeLocked ? "AE:LOCK" : "AE:AUTO");
         afLockButton.setText(afLocked ? "AF:LOCK" : "AF:CONT");
 
         aeLockButton.setBackgroundColor(aeLocked ? 0xCCF57C00 : 0x44FFFFFF);
         afLockButton.setBackgroundColor(afLocked ? 0xCCF57C00 : 0x44FFFFFF);
-        eisButton.setBackgroundColor(eisEnabled ? 0xCC2E7D32 : 0x33FFFFFF);
+        int stabColor = STAB_MODES[stabModeIndex] == OpticalStabilizer.MODE_MAX
+                ? 0xCC1565C0
+                : (STAB_MODES[stabModeIndex] == OpticalStabilizer.MODE_SOFT ? 0xCC2E7D32 : 0x33FFFFFF);
+        stabButton.setBackgroundColor(stabColor);
         statusText.setText(buildStatusLine());
     }
 
@@ -900,9 +909,9 @@ public final class MainActivity extends Activity {
         String level = videoInfo != null ? videoInfo.hardwareLevel : "...";
         return String.format(
                 Locale.US,
-                "%s | %dp%d | %dMbps | NR:%s SH:%s",
+                "%s | %dp%d | %dMbps | STAB:%s",
                 level, RESOLUTIONS[resIndex][1], TARGET_FPS, BITRATES_MBPS[bitrateIndex],
-                modeLabel(PROC_MODES[nrModeIndex]), modeLabel(PROC_MODES[edgeModeIndex])
+                glPipeline.getStabilizerLabel()
         );
     }
 
