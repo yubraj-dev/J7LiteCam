@@ -10,8 +10,8 @@ android {
         applicationId "com.j7lite.cam"
         minSdk 23          // Galaxy J7 Prime ships on Android 6.0 (API 23); user device is 8.1 (API 27)
         targetSdk 34
-        versionCode 5
-        versionName "0.3.2"
+        versionCode 6
+        versionName "0.3.3"
     }
 
     buildTypes {

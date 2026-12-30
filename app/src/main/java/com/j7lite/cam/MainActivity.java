@@ -699,7 +699,9 @@ public final class MainActivity extends Activity {
         int w = RESOLUTIONS[resIndex][0];
         int h = RESOLUTIONS[resIndex][1];
         int bitrateBps = BITRATES_MBPS[bitrateIndex] * 1_000_000;
-        int orientation = computeVideoOrientation();
+        // On SM-G610F GL SurfaceTexture -> MediaCodec path, sensor orientation + 180 (270 deg)
+        // saves portrait MP4 clips upright instead of upside-down.
+        int orientation = (computeVideoOrientation() + 180) % 360;
         boolean withAudio = hasAudioPermission();
 
         VideoRecorder newRecorder = new VideoRecorder(this, w, h, TARGET_FPS, bitrateBps, orientation, withAudio);
