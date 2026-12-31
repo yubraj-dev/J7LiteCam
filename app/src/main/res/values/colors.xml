@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="oled_black">#FF000000</color>
+    <color name="surface_card">#F0121215</color>
+    <color name="surface_well">#FF1C1C1F</color>
+    <color name="surface_glass">#A8111114</color>
+    <color name="border_hairline">#FF27272A</color>
+    <color name="border_glass">#38FFFFFF</color>
+    <color name="ink_primary">#FFF4F4F5</color>
+    <color name="ink_secondary">#FFA1A1AA</color>
+    <color name="ink_muted">#FF71717A</color>
+    <color name="accent_amber">#FFF7C631</color>
+    <color name="accent_emerald">#FF34D399</color>
+    <color name="accent_red">#FFFF3B30</color>
+    <color name="accent_purple">#FFC084FC</color>
+    <color name="accent_cyan">#FF22D3EE</color>
+</resources>

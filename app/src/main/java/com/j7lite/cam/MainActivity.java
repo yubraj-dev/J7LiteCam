@@ -135,9 +135,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private Button flashButton;
     private Button gridButton;
     private Button settingsButton;
+    private LinearLayout recIsland;
+    private View recDot;
+    private TextView recIslandTimer;
+    private TextView recIslandMeta;
 
     private LinearLayout proDrawer;
-    private Button tabImg, tabExp, tabFoc, tabLut, tabAud;
+    private TextView tabImg, tabExp, tabFoc, tabLut, tabAud;
     private LinearLayout panelImg, panelExp, panelFoc, panelLut, panelAud;
 
     private Button fpsButton, codecButton, edgeButton, colorButton, rotButton;
@@ -145,20 +149,24 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private LinearLayout evRow, isoRow, shutterRow, mfRow, zoomRow;
     private TextView evLabel, isoLabel, shutterLabel, mfLabel, zoomLabel;
-    private SeekBar evSeekBar, isoSeekBar, shutterSeekBar, mfSeekBar, zoomSeekBar;
+    private TickRulerView evSeekBar, isoSeekBar, shutterSeekBar, mfSeekBar, zoomSeekBar;
     private Button aeLockButton, isoAutoButton, shutter180Button, shutterAutoButton, afLockButton;
     private Button wbButton, zebraButton, peakButton;
 
     private LinearLayout lutStrip;
     private TextView lutStrengthLabel;
-    private SeekBar lutStrengthSeekBar;
+    private TickRulerView lutStrengthSeekBar;
     private Button lutBakeButton, lutDeleteButton;
 
     private Button audioSourceButton, audioMuteButton;
-    private ProgressBar audioPeakBar;
+    private AudioMeterView audioPeakBar;
 
-    private Button resButton, bitrateButton, nrButton, lutQuickButton, stabButton;
-    private Button modeButton, flipOrPauseButton, recButton, timerButton, proButton;
+    private View resButton, bitrateButton, nrButton, lutQuickButton, stabButton;
+    private TextView resValueText, bitrateValueText, nrValueText, lutValueText, stabValueText;
+    private TextView modeVideoPill, modePhotoPill;
+    private Button flipOrPauseButton, timerButton, proButton, ratioQuickButton;
+    private FrameLayout recButton;
+    private View shutterCore;
 
     // Hardware & pipeline
     private CamPrefs prefs;
@@ -277,16 +285,23 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     : 0.0;
             String audioTag = !recorder.hasAudio() ? "NO-MIC"
                     : (prefs.audioMuted ? "MUTE" : CamPrefs.audioSourceLabel(prefs.audioSource));
+            String timeStr = String.format(Locale.US, "%02d:%02d", mins, secs);
             String prefix = isPaused ? "PAUSED" : "REC";
+            if (recIsland != null) {
+                recIsland.setVisibility(View.VISIBLE);
+                recIslandTimer.setText(timeStr);
+                recIslandMeta.setText(String.format(Locale.US, "%.1fMB", mb));
+                recDot.setAlpha(isPaused ? 0.35f : ((totalMs / 500L) % 2L == 0L ? 1.0f : 0.35f));
+            }
             metricsText.setText(String.format(
                     Locale.US,
-                    "%s %02d:%02d | %.1fMB | %.1fMbps | %s | %s",
-                    prefix, mins, secs, mb, mbps,
+                    "%s · %.1f Mbps · %s · %s",
+                    prefix, mbps,
                     recorder.getActiveCodecLabel(),
                     audioTag
             ));
             if (audioPeakBar != null) {
-                audioPeakBar.setProgress(Math.round(recorder.getAudioPeak() * 100f));
+                audioPeakBar.setLevel(recorder.getAudioPeak());
             }
             uiHandler.postDelayed(this, 250);
         }
@@ -508,6 +523,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
         flashButton = findViewById(R.id.flashButton);
         gridButton = findViewById(R.id.gridButton);
         settingsButton = findViewById(R.id.settingsButton);
+        recIsland = findViewById(R.id.recIsland);
+        recDot = findViewById(R.id.recDot);
+        recIslandTimer = findViewById(R.id.recIslandTimer);
+        recIslandMeta = findViewById(R.id.recIslandMeta);
 
         proDrawer = findViewById(R.id.proDrawer);
         tabImg = findViewById(R.id.tabImg);
@@ -533,6 +552,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         evRow = findViewById(R.id.evRow);
         evLabel = findViewById(R.id.evLabel);
         evSeekBar = findViewById(R.id.evSeekBar);
+        evSeekBar.setCenterOrigin(true);
         aeLockButton = findViewById(R.id.aeLockButton);
 
         isoRow = findViewById(R.id.isoRow);
@@ -562,6 +582,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         lutStrip = findViewById(R.id.lutStrip);
         lutStrengthLabel = findViewById(R.id.lutStrengthLabel);
         lutStrengthSeekBar = findViewById(R.id.lutStrengthSeekBar);
+        lutStrengthSeekBar.setMax(100);
         lutBakeButton = findViewById(R.id.lutBakeButton);
         lutDeleteButton = findViewById(R.id.lutDeleteButton);
 
@@ -570,16 +591,24 @@ public final class MainActivity extends Activity implements SensorEventListener 
         audioPeakBar = findViewById(R.id.audioPeakBar);
 
         resButton = findViewById(R.id.resButton);
+        resValueText = findViewById(R.id.resValueText);
         bitrateButton = findViewById(R.id.bitrateButton);
+        bitrateValueText = findViewById(R.id.bitrateValueText);
         nrButton = findViewById(R.id.nrButton);
+        nrValueText = findViewById(R.id.nrValueText);
         lutQuickButton = findViewById(R.id.lutQuickButton);
+        lutValueText = findViewById(R.id.lutValueText);
         stabButton = findViewById(R.id.stabButton);
+        stabValueText = findViewById(R.id.stabValueText);
 
-        modeButton = findViewById(R.id.modeButton);
+        modeVideoPill = findViewById(R.id.modeVideoPill);
+        modePhotoPill = findViewById(R.id.modePhotoPill);
         flipOrPauseButton = findViewById(R.id.flipOrPauseButton);
         recButton = findViewById(R.id.recButton);
+        shutterCore = findViewById(R.id.shutterCore);
         timerButton = findViewById(R.id.timerButton);
         proButton = findViewById(R.id.proButton);
+        ratioQuickButton = findViewById(R.id.ratioQuickButton);
     }
 
     private void wireListeners() {
@@ -646,7 +675,18 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 haptic(v);
                 boolean open = proDrawer.getVisibility() != View.VISIBLE;
                 proDrawer.setVisibility(open ? View.VISIBLE : View.GONE);
-                proButton.setBackgroundColor(open ? 0xCC1565C0 : 0x44FFFFFF);
+                proButton.setBackgroundResource(open ? R.drawable.bg_circle_amber : R.drawable.bg_circle_dark);
+            }
+        });
+
+        ratioQuickButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (isRecording || isTransitioning) return;
+                haptic(v);
+                prefs.aspectMode = (prefs.aspectMode + 1) % 3;
+                prefs.save();
+                updateControlLabels();
             }
         });
 
@@ -897,9 +937,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
         });
 
         lutStrengthSeekBar.setProgress(prefs.lutStrengthPct);
-        lutStrengthSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        lutStrengthSeekBar.setOnProgressChangeListener(new TickRulerView.OnProgressChangeListener() {
             @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+            public void onProgressChanged(TickRulerView ruler, int progress, boolean fromUser) {
                 if (!fromUser) return;
                 prefs.lutStrengthPct = progress;
                 glPipeline.setLutStrength(progress / 100f);
@@ -907,10 +947,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
 
             @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {}
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
+            public void onStopTrackingTouch(TickRulerView ruler) {
                 prefs.save();
             }
         });
@@ -944,9 +981,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
         });
 
-        evSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        evSeekBar.setOnProgressChangeListener(new TickRulerView.OnProgressChangeListener() {
             @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+            public void onProgressChanged(TickRulerView ruler, int progress, boolean fromUser) {
                 if (!fromUser || videoInfo == null || videoInfo.evRange == null) return;
                 evIndex = videoInfo.evRange.getLower() + progress;
                 updateEvLabel();
@@ -954,10 +991,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
 
             @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {}
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {}
+            public void onStopTrackingTouch(TickRulerView ruler) {}
         });
 
         isoAutoButton.setOnClickListener(new View.OnClickListener() {
@@ -981,9 +1015,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
         });
 
-        isoSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        isoSeekBar.setOnProgressChangeListener(new TickRulerView.OnProgressChangeListener() {
             @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+            public void onProgressChanged(TickRulerView ruler, int progress, boolean fromUser) {
                 if (!fromUser || videoInfo == null || videoInfo.isoRange == null) return;
                 if (!manualIso) {
                     manualIso = true;
@@ -1003,10 +1037,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
 
             @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {}
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {}
+            public void onStopTrackingTouch(TickRulerView ruler) {}
         });
 
         shutterAutoButton.setOnClickListener(new View.OnClickListener() {
@@ -1051,9 +1082,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
         });
 
-        shutterSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        shutterSeekBar.setOnProgressChangeListener(new TickRulerView.OnProgressChangeListener() {
             @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+            public void onProgressChanged(TickRulerView ruler, int progress, boolean fromUser) {
                 if (!fromUser || videoInfo == null || videoInfo.exposureTimeRangeNs == null) return;
                 if (!manualShutter) {
                     manualShutter = true;
@@ -1073,15 +1104,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
 
             @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {}
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {}
+            public void onStopTrackingTouch(TickRulerView ruler) {}
         });
 
-        mfSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        mfSeekBar.setOnProgressChangeListener(new TickRulerView.OnProgressChangeListener() {
             @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+            public void onProgressChanged(TickRulerView ruler, int progress, boolean fromUser) {
                 if (!fromUser || videoInfo == null || !videoInfo.supportsManualFocus) return;
                 manualFocus = true;
                 afLocked = false;
@@ -1091,25 +1119,19 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
 
             @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {}
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {}
+            public void onStopTrackingTouch(TickRulerView ruler) {}
         });
 
-        zoomSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        zoomSeekBar.setOnProgressChangeListener(new TickRulerView.OnProgressChangeListener() {
             @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+            public void onProgressChanged(TickRulerView ruler, int progress, boolean fromUser) {
                 if (!fromUser || videoInfo == null) return;
                 float range = Math.max(0.01f, videoInfo.maxZoom - videoInfo.minZoom);
                 setZoom(videoInfo.minZoom + (progress / 1000f) * range);
             }
 
             @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {}
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {}
+            public void onStopTrackingTouch(TickRulerView ruler) {}
         });
 
         wbButton.setOnClickListener(new View.OnClickListener() {
@@ -1170,15 +1192,27 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
         });
 
-        modeButton.setOnClickListener(new View.OnClickListener() {
+        modeVideoPill.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (isRecording || isTransitioning || activeCountdown > 0) return;
+                if (isRecording || isTransitioning || activeCountdown > 0 || !prefs.captureModePhoto) return;
                 haptic(v);
-                prefs.captureModePhoto = !prefs.captureModePhoto;
+                prefs.captureModePhoto = false;
                 prefs.save();
                 updateControlLabels();
-                metricsText.setText(prefs.captureModePhoto ? "PHOTO mode (JPEG" + (prefs.saveRawDng ? " + RAW" : "") + ")" : "VIDEO mode");
+                metricsText.setText("VIDEO mode");
+            }
+        });
+
+        modePhotoPill.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (isRecording || isTransitioning || activeCountdown > 0 || prefs.captureModePhoto) return;
+                haptic(v);
+                prefs.captureModePhoto = true;
+                prefs.save();
+                updateControlLabels();
+                metricsText.setText("PHOTO mode (JPEG" + (prefs.saveRawDng ? " + RAW" : "") + ")");
             }
         });
 
@@ -1237,9 +1271,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
         panelLut.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
         panelAud.setVisibility(idx == 4 ? View.VISIBLE : View.GONE);
 
-        Button[] tabs = {tabImg, tabExp, tabFoc, tabLut, tabAud};
+        TextView[] tabs = {tabImg, tabExp, tabFoc, tabLut, tabAud};
         for (int i = 0; i < tabs.length; i++) {
-            tabs[i].setBackgroundColor(i == idx ? 0xCC1565C0 : 0x33FFFFFF);
+            tabs[i].setTextColor(i == idx ? 0xFFF7C631 : 0xFF71717A);
         }
     }
 
@@ -1256,8 +1290,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void startCountdown(int seconds) {
         activeCountdown = seconds;
-        recButton.setText("CANCEL");
-        metricsText.setText("Starting in " + seconds + "s...");
+        metricsText.setText("Timer active · tap shutter to cancel");
         uiHandler.post(countdownRunnable);
     }
 
@@ -1279,15 +1312,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 recActiveAccumMs += Math.max(0L, SystemClock.elapsedRealtime() - recSegmentStartMs);
                 recorder.setPaused(true);
                 glPipeline.setEncoderPaused(true);
-                flipOrPauseButton.setText("RESUME");
-                flipOrPauseButton.setBackgroundColor(0xCC2E7D32);
+                flipOrPauseButton.setText("RUN");
+                flipOrPauseButton.setBackgroundResource(R.drawable.bg_circle_emerald);
             } else {
                 isPaused = false;
                 recSegmentStartMs = SystemClock.elapsedRealtime();
                 recorder.setPaused(false);
                 glPipeline.setEncoderPaused(false);
-                flipOrPauseButton.setText("PAUSE");
-                flipOrPauseButton.setBackgroundColor(0xCCF57C00);
+                flipOrPauseButton.setText("II");
+                flipOrPauseButton.setBackgroundResource(R.drawable.bg_circle_amber);
             }
         }
     }
@@ -1379,15 +1412,17 @@ public final class MainActivity extends Activity implements SensorEventListener 
             Button chip = new Button(this);
             chip.setText(entry.label);
             chip.setTextSize(9f);
-            chip.setTextColor(0xFFFFFFFF);
-            chip.setPadding(10, 0, 10, 0);
+            chip.setTextColor(entry.id.equals(selectId) ? 0xFFF7C631 : 0xFFE4E4E7);
+            chip.setPadding(6, 0, 6, 0);
+            chip.setAllCaps(true);
             chip.setMinWidth(0);
             chip.setMinimumWidth(0);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, dpToPx(28));
-            lp.setMarginEnd(dpToPx(4));
+                    dpToPx(58), dpToPx(44));
+            lp.setMarginEnd(dpToPx(6));
             chip.setLayoutParams(lp);
-            chip.setBackgroundColor(entry.id.equals(selectId) ? 0xCC6A1B9A : 0x33FFFFFF);
+            chip.setStateListAnimator(null);
+            chip.setBackgroundResource(entry.id.equals(selectId) ? R.drawable.bg_lut_card_active : R.drawable.bg_lut_card_idle);
             chip.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -1407,10 +1442,16 @@ public final class MainActivity extends Activity implements SensorEventListener 
         prefs.lutId = entry.id;
         prefs.save();
 
-        // Highlight active chip
+        // Highlight active Halide-style gold ring card
         for (int i = 0; i < lutStrip.getChildCount() && i < lutEntries.size(); i++) {
-            lutStrip.getChildAt(i).setBackgroundColor(
-                    lutEntries.get(i).id.equals(entry.id) ? 0xCC6A1B9A : 0x33FFFFFF);
+            View child = lutStrip.getChildAt(i);
+            boolean active = lutEntries.get(i).id.equals(entry.id);
+            child.setBackgroundResource(active
+                    ? R.drawable.bg_lut_card_active
+                    : R.drawable.bg_lut_card_idle);
+            if (child instanceof Button) {
+                ((Button) child).setTextColor(active ? 0xFFF7C631 : 0xFFE4E4E7);
+            }
         }
         lutDeleteButton.setVisibility(entry.builtIn ? View.GONE : View.VISIBLE);
         updateControlLabels();
@@ -2133,10 +2174,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
         uiHandler.post(new Runnable() {
             @Override
             public void run() {
-                recButton.setText(R.string.rec_stop);
-                recButton.setBackgroundColor(0xFF424242);
-                flipOrPauseButton.setText("PAUSE");
-                flipOrPauseButton.setBackgroundColor(0xCCF57C00);
+                setShutterVisual(true, false);
+                flipOrPauseButton.setText("II");
+                flipOrPauseButton.setBackgroundResource(R.drawable.bg_circle_amber);
+                recIsland.setVisibility(View.VISIBLE);
+                recIslandTimer.setText("00:00");
+                recIslandMeta.setText("0.0MB");
                 setLockableControlsEnabled(false);
                 recButton.setEnabled(true);
                 statusText.setText(buildStatusLine());
@@ -2180,12 +2223,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
         uiHandler.post(new Runnable() {
             @Override
             public void run() {
-                recButton.setText(prefs.captureModePhoto ? R.string.photo_snap : R.string.rec_start);
-                recButton.setBackgroundColor(prefs.captureModePhoto ? 0xFFEEEEEE : 0xFFE53935);
-                recButton.setTextColor(prefs.captureModePhoto ? 0xFF000000 : 0xFFFFFFFF);
+                setShutterVisual(false, prefs.captureModePhoto);
+                recIsland.setVisibility(View.GONE);
                 flipOrPauseButton.setText("FLIP");
-                flipOrPauseButton.setBackgroundColor(0x44FFFFFF);
-                audioPeakBar.setProgress(0);
+                flipOrPauseButton.setBackgroundResource(R.drawable.bg_circle_dark);
+                audioPeakBar.reset();
                 setLockableControlsEnabled(true);
                 recButton.setEnabled(true);
                 metricsText.setText(msg);
@@ -2212,7 +2254,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void setLockableControlsEnabled(boolean enabled) {
         float alpha = enabled ? 1.0f : 0.4f;
-        View[] views = {resButton, bitrateButton, fpsButton, codecButton, rotButton, lensButton, modeButton, timerButton, rawButton};
+        View[] views = {resButton, bitrateButton, fpsButton, codecButton, rotButton, ratioQuickButton, lensButton, modeVideoPill, modePhotoPill, timerButton, rawButton};
         for (View v : views) {
             v.setEnabled(enabled);
             v.setAlpha(alpha);
@@ -2684,16 +2726,38 @@ public final class MainActivity extends Activity implements SensorEventListener 
         return (!lutEntries.isEmpty() && i < lutEntries.size()) ? lutEntries.get(i).label : "OFF";
     }
 
+    private void setShutterVisual(boolean recording, boolean photoMode) {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) shutterCore.getLayoutParams();
+        if (recording) {
+            recButton.setBackgroundResource(R.drawable.bg_shutter_ring_rec);
+            shutterCore.setBackgroundResource(R.drawable.bg_shutter_core_rec);
+            lp.width = dpToPx(26);
+            lp.height = dpToPx(26);
+        } else if (photoMode) {
+            recButton.setBackgroundResource(R.drawable.bg_shutter_ring);
+            shutterCore.setBackgroundResource(R.drawable.bg_shutter_core_photo);
+            lp.width = dpToPx(56);
+            lp.height = dpToPx(56);
+        } else {
+            recButton.setBackgroundResource(R.drawable.bg_shutter_ring);
+            shutterCore.setBackgroundResource(R.drawable.bg_shutter_core_video);
+            lp.width = dpToPx(56);
+            lp.height = dpToPx(56);
+        }
+        shutterCore.setLayoutParams(lp);
+    }
+
     private void updateControlLabels() {
         int[] curRes = getCurrentResolution();
         int curFps = getCurrentFps();
         int curMbps = bitrateLadder[Math.min(bitrateIndex, bitrateLadder.length - 1)];
 
-        resButton.setText(curRes[1] >= 2160 ? "4K" : (curRes[1] + "p"));
+        String resShort = curRes[1] >= 2160 ? "4K" : (curRes[1] + "p");
+        resValueText.setText(resShort + "·" + curFps);
         fpsButton.setText(curFps + " FPS");
         codecButton.setText(prefs.useHevc ? "HEVC" : "H264");
-        codecButton.setBackgroundColor(prefs.useHevc ? 0xCC00838F : 0x44FFFFFF);
-        bitrateButton.setText(curMbps + "M");
+        codecButton.setBackgroundResource(prefs.useHevc ? R.drawable.bg_chip_cyan : R.drawable.bg_chip_idle);
+        bitrateValueText.setText(curMbps + "M" + (prefs.useHevc ? "·H5" : ""));
 
         String nrLbl = (videoInfo != null && videoInfo.nrModes.length > 0)
                 ? CameraVideoInfo.formatProcessingMode(videoInfo.nrModes[Math.min(nrModeIndex, videoInfo.nrModes.length - 1)])
@@ -2701,104 +2765,116 @@ public final class MainActivity extends Activity implements SensorEventListener 
         String shLbl = (videoInfo != null && videoInfo.edgeModes.length > 0)
                 ? CameraVideoInfo.formatProcessingMode(videoInfo.edgeModes[Math.min(edgeModeIndex, videoInfo.edgeModes.length - 1)])
                 : "AUTO";
-        nrButton.setText("NR:" + nrLbl);
+        nrValueText.setText(nrLbl);
+        nrValueText.setTextColor("OFF".equals(nrLbl) ? 0xFFA1A1AA : 0xFF34D399);
         edgeButton.setText("SH:" + shLbl);
 
         String lutLbl = getActiveLutLabel();
-        lutQuickButton.setText("LUT:" + lutLbl);
-        lutQuickButton.setBackgroundColor(LutLoader.ID_OFF.equals(prefs.lutId) ? 0x44FFFFFF : 0xCC6A1B9A);
+        boolean lutOn = !LutLoader.ID_OFF.equals(prefs.lutId);
+        lutValueText.setText(lutLbl);
+        lutValueText.setTextColor(lutOn ? 0xFFF7C631 : 0xFFA1A1AA);
         lutStrengthLabel.setText("STR " + prefs.lutStrengthPct + "%");
         lutBakeButton.setText(prefs.lutBake ? "BAKE:ON" : "PREV ONLY");
-        lutBakeButton.setBackgroundColor(prefs.lutBake ? 0xCC2E7D32 : 0xCCF57C00);
+        lutBakeButton.setBackgroundResource(prefs.lutBake ? R.drawable.bg_chip_emerald : R.drawable.bg_chip_amber);
 
-        stabButton.setText("STAB:" + glPipeline.getStabilizerLabel());
-        int stabColor = prefs.stabMode == OpticalStabilizer.MODE_MAX
-                ? 0xCC1565C0
-                : (prefs.stabMode == OpticalStabilizer.MODE_SOFT ? 0xCC2E7D32 : 0x33FFFFFF);
-        stabButton.setBackgroundColor(stabColor);
+        String stabLbl = glPipeline.getStabilizerLabel();
+        stabValueText.setText(stabLbl);
+        stabValueText.setTextColor(prefs.stabMode == OpticalStabilizer.MODE_MAX
+                ? 0xFF22D3EE
+                : (prefs.stabMode == OpticalStabilizer.MODE_SOFT ? 0xFF34D399 : 0xFFA1A1AA));
 
-        rotButton.setText(getAspectBadgeText());
-        int rotBg = (prefs.aspectMode == ASPECT_AUTO && isCurrentOrientationLandscape())
-                ? 0xCC00838F
-                : (prefs.aspectMode == ASPECT_16_9 ? 0xCC1565C0 : (prefs.aspectMode == ASPECT_9_16 ? 0xCC6A1B9A : 0x44FFFFFF));
-        rotButton.setBackgroundColor(rotBg);
+        String aspectBadge = getAspectBadgeText();
+        rotButton.setText(aspectBadge);
+        ratioQuickButton.setText(aspectBadge.replace("A·", ""));
+        int rotBgRes = (prefs.aspectMode == ASPECT_AUTO && isCurrentOrientationLandscape())
+                ? R.drawable.bg_chip_cyan
+                : (prefs.aspectMode == ASPECT_16_9 ? R.drawable.bg_chip_cyan
+                : (prefs.aspectMode == ASPECT_9_16 ? R.drawable.bg_chip_purple : R.drawable.bg_chip_idle));
+        rotButton.setBackgroundResource(rotBgRes);
+        ratioQuickButton.setBackgroundResource(prefs.aspectMode == ASPECT_AUTO ? R.drawable.bg_circle_dark : R.drawable.bg_circle_amber);
 
         colorButton.setText(GlVideoPipeline.colorModeLabel(prefs.colorMode));
-        int colorBg = prefs.colorMode == GlVideoPipeline.COLOR_LOG
-                ? 0xCC6A1B9A
-                : (prefs.colorMode == GlVideoPipeline.COLOR_FLAT ? 0xCC00838F : 0x44FFFFFF);
-        colorButton.setBackgroundColor(colorBg);
+        int colorBgRes = prefs.colorMode == GlVideoPipeline.COLOR_LOG
+                ? R.drawable.bg_chip_purple
+                : (prefs.colorMode == GlVideoPipeline.COLOR_FLAT ? R.drawable.bg_chip_cyan : R.drawable.bg_chip_idle);
+        colorButton.setBackgroundResource(colorBgRes);
 
         rawButton.setText(prefs.saveRawDng ? "RAW:ON" : "RAW:OFF");
-        rawButton.setBackgroundColor(prefs.saveRawDng ? 0xCCF57C00 : 0x44FFFFFF);
+        rawButton.setBackgroundResource(prefs.saveRawDng ? R.drawable.bg_chip_amber : R.drawable.bg_chip_idle);
 
         histToggleButton.setText(prefs.showHistogram ? "HIST:ON" : "HIST:OFF");
-        histToggleButton.setBackgroundColor(prefs.showHistogram ? 0xCC2E7D32 : 0x44FFFFFF);
+        histToggleButton.setBackgroundResource(prefs.showHistogram ? R.drawable.bg_chip_emerald : R.drawable.bg_chip_idle);
 
         horizonToggleButton.setText(prefs.showHorizon ? "LVL:ON" : "LVL:OFF");
-        horizonToggleButton.setBackgroundColor(prefs.showHorizon ? 0xCC2E7D32 : 0x44FFFFFF);
+        horizonToggleButton.setBackgroundResource(prefs.showHorizon ? R.drawable.bg_chip_emerald : R.drawable.bg_chip_idle);
 
         gridButton.setText(prefs.gridMode == CamPrefs.GRID_OFF ? "GRD" : CamPrefs.gridLabel(prefs.gridMode));
-        gridButton.setBackgroundColor(prefs.gridMode == CamPrefs.GRID_OFF ? 0x44FFFFFF : 0xCC2E7D32);
+        gridButton.setBackgroundResource(prefs.gridMode == CamPrefs.GRID_OFF ? R.drawable.bg_circle_glass : R.drawable.bg_circle_emerald);
 
         if (!cameraEntries.isEmpty() && currentCameraIdx < cameraEntries.size()) {
             lensButton.setText(cameraEntries.get(currentCameraIdx).label);
         }
 
-        String flLbl = flashMode == FLASH_AUTO ? "FL:A" : (flashMode == FLASH_ON ? "FL:ON" : (flashMode == FLASH_TORCH ? "TORCH" : "FL:OFF"));
+        String flLbl = flashMode == FLASH_AUTO ? "FL·A" : (flashMode == FLASH_ON ? "ON" : (flashMode == FLASH_TORCH ? "LED" : "FL"));
         flashButton.setText(flLbl);
-        flashButton.setBackgroundColor(flashMode == FLASH_OFF ? 0x44FFFFFF : 0xCCF57C00);
+        flashButton.setBackgroundResource(flashMode == FLASH_OFF ? R.drawable.bg_circle_glass : R.drawable.bg_circle_amber);
 
         aeLockButton.setText(aeLocked ? "AE:LOCK" : "AE:AUTO");
-        aeLockButton.setBackgroundColor(aeLocked ? 0xCCF57C00 : 0x44FFFFFF);
+        aeLockButton.setBackgroundResource(aeLocked ? R.drawable.bg_chip_amber : R.drawable.bg_chip_idle);
 
         isoLabel.setText(manualIso ? ("ISO " + manualIsoValue) : "ISO AUTO");
-        isoAutoButton.setBackgroundColor(manualIso ? 0x44FFFFFF : 0xCC2E7D32);
+        isoAutoButton.setBackgroundResource(manualIso ? R.drawable.bg_chip_idle : R.drawable.bg_chip_emerald);
 
         shutterLabel.setText(manualShutter ? ("SS " + CameraVideoInfo.formatExposureNs(manualExposureNs)) : "SS AUTO");
-        shutterAutoButton.setBackgroundColor(manualShutter ? 0x44FFFFFF : 0xCC2E7D32);
+        shutterAutoButton.setBackgroundResource(manualShutter ? R.drawable.bg_chip_idle : R.drawable.bg_chip_emerald);
 
         mfLabel.setText(manualFocus ? String.format(Locale.US, "MF %.1fD", manualFocusDiopters) : "MF AUTO");
         afLockButton.setText(manualFocus ? "AF:AUTO" : (afLocked ? "AF:LOCK" : "AF:CONT"));
-        afLockButton.setBackgroundColor((afLocked || manualFocus) ? 0xCCF57C00 : 0x44FFFFFF);
+        afLockButton.setBackgroundResource((afLocked || manualFocus) ? R.drawable.bg_chip_amber : R.drawable.bg_chip_idle);
 
         zoomLabel.setText(String.format(Locale.US, "ZOOM %.1fx", currentZoom));
         wbButton.setText("WB:" + awbLabel(AWB_CANDIDATES[awbModeIndex % AWB_CANDIDATES.length]));
         zebraButton.setText(prefs.showZebras ? "ZEBRA:ON" : "ZEBRA:OFF");
-        zebraButton.setBackgroundColor(prefs.showZebras ? 0xCCFF5252 : 0x44FFFFFF);
+        zebraButton.setBackgroundResource(prefs.showZebras ? R.drawable.bg_chip_red : R.drawable.bg_chip_idle);
         peakButton.setText(prefs.showPeaking ? "PEAK:ON" : "PEAK:OFF");
-        peakButton.setBackgroundColor(prefs.showPeaking ? 0xCC2E7D32 : 0x44FFFFFF);
+        peakButton.setBackgroundResource(prefs.showPeaking ? R.drawable.bg_chip_emerald : R.drawable.bg_chip_idle);
 
         audioSourceButton.setText("MIC:" + CamPrefs.audioSourceLabel(prefs.audioSource));
         audioMuteButton.setText(prefs.audioMuted ? "MUTE:ON" : "MUTE:OFF");
-        audioMuteButton.setBackgroundColor(prefs.audioMuted ? 0xCCFF5252 : 0x44FFFFFF);
+        audioMuteButton.setBackgroundResource(prefs.audioMuted ? R.drawable.bg_chip_red : R.drawable.bg_chip_idle);
 
-        modeButton.setText(prefs.captureModePhoto ? "PHOTO" : "VIDEO");
-        modeButton.setBackgroundColor(prefs.captureModePhoto ? 0xCC1565C0 : 0x44FFFFFF);
+        if (prefs.captureModePhoto) {
+            modePhotoPill.setBackgroundResource(R.drawable.bg_mode_pill_active);
+            modePhotoPill.setTextColor(0xFFF4F4F5);
+            modeVideoPill.setBackground(null);
+            modeVideoPill.setTextColor(0xFF71717A);
+        } else {
+            modeVideoPill.setBackgroundResource(R.drawable.bg_mode_pill_active);
+            modeVideoPill.setTextColor(0xFFF4F4F5);
+            modePhotoPill.setBackground(null);
+            modePhotoPill.setTextColor(0xFF71717A);
+        }
+
         timerButton.setText(prefs.timerSeconds + "s");
-        timerButton.setBackgroundColor(prefs.timerSeconds > 0 ? 0xCCF57C00 : 0x44FFFFFF);
+        timerButton.setBackgroundResource(prefs.timerSeconds > 0 ? R.drawable.bg_circle_amber : R.drawable.bg_circle_dark);
 
         if (!isRecording && activeCountdown == 0) {
-            recButton.setText(prefs.captureModePhoto ? R.string.photo_snap : R.string.rec_start);
-            recButton.setBackgroundColor(prefs.captureModePhoto ? 0xFFEEEEEE : 0xFFE53935);
-            recButton.setTextColor(prefs.captureModePhoto ? 0xFF000000 : 0xFFFFFFFF);
+            setShutterVisual(false, prefs.captureModePhoto);
+            recIsland.setVisibility(View.GONE);
             flipOrPauseButton.setText("FLIP");
-            flipOrPauseButton.setBackgroundColor(0x44FFFFFF);
+            flipOrPauseButton.setBackgroundResource(R.drawable.bg_circle_dark);
         }
 
         statusText.setText(buildStatusLine());
     }
 
     private String buildStatusLine() {
-        int[] curRes = getCurrentResolution();
-        int curMbps = bitrateLadder[Math.min(bitrateIndex, bitrateLadder.length - 1)];
-        String resTag = curRes[1] >= 2160 ? "4K" : (curRes[1] + "p");
         return String.format(
                 Locale.US,
-                "%s %dfps | %dM %s | %s",
-                resTag, getCurrentFps(), curMbps,
+                "%s · %s · %s",
                 prefs.useHevc ? "HEVC" : "H264",
-                glPipeline.getStabilizerLabel()
+                GlVideoPipeline.colorModeLabel(prefs.colorMode),
+                getAspectBadgeText()
         );
     }
 

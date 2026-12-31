@@ -11,10 +11,10 @@ import android.view.View;
 /**
  * Lightweight viewfinder overlay drawn with zero allocations per frame:
  *  - Composition grids (3x3, 4x4, Golden Phi, Diagonals, Crosshair)
- *  - Aspect frame guides (2.39:1, 16:9, 4:3, 1:1, 9:16) with dim letterbox matte
- *  - Accelerometer horizon level indicator (turns green within +/- 1.5 deg)
- *  - Live 32-bin luma histogram (fed from GL thumbnail buffer)
- *  - Tap-to-focus animated reticle
+ *  - Aspect frame guides (2.39:1, 16:9, 4:3, 1:1, 9:16) with subtle matte
+ *  - Accelerometer spirit level (snaps emerald within +/- 1.5 deg)
+ *  - Framed live 32-bin luma histogram with hairline border and clip tick
+ *  - Corner-bracket focus reticle with center dot
  *  - Self-timer countdown number
  */
 final class GridOverlayView extends View {
@@ -27,11 +27,15 @@ final class GridOverlayView extends View {
     private final Paint levelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint levelOkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint focusPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint histBgPaint = new Paint();
-    private final Paint histBarPaint = new Paint();
+    private final Paint focusDotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint histBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint histBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint histFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint histStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint histClipPaint = new Paint();
     private final Paint timerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path histPath = new Path();
+    private final Path histLinePath = new Path();
     private final RectF histRect = new RectF();
 
     private int gridMode = CamPrefs.GRID_OFF;
@@ -60,43 +64,55 @@ final class GridOverlayView extends View {
         super(context, attrs);
         density = context.getResources().getDisplayMetrics().density;
 
-        gridPaint.setColor(0x66FFFFFF);
-        gridPaint.setStrokeWidth(Math.max(1f, density));
+        gridPaint.setColor(0x4DFFFFFF); // subtle 30% white rule lines
+        gridPaint.setStrokeWidth(Math.max(1f, density * 0.9f));
         gridPaint.setStyle(Paint.Style.STROKE);
 
-        guideDimPaint.setColor(0x77000000);
+        guideDimPaint.setColor(0x80000000);
         guideDimPaint.setStyle(Paint.Style.FILL);
 
-        guideLinePaint.setColor(0xAAFFD54F);
-        guideLinePaint.setStrokeWidth(Math.max(1f, density * 1.2f));
+        guideLinePaint.setColor(0xCCF7C631);
+        guideLinePaint.setStrokeWidth(Math.max(1f, density * 1.1f));
         guideLinePaint.setStyle(Paint.Style.STROKE);
 
-        levelPaint.setColor(0xBBFFFFFF);
-        levelPaint.setStrokeWidth(density * 2f);
+        levelPaint.setColor(0x99FFFFFF);
+        levelPaint.setStrokeWidth(density * 1.5f);
         levelPaint.setStrokeCap(Paint.Cap.ROUND);
 
-        levelOkPaint.setColor(0xEE69F0AE);
-        levelOkPaint.setStrokeWidth(density * 2.5f);
+        levelOkPaint.setColor(0xEE34D399);
+        levelOkPaint.setStrokeWidth(density * 2.2f);
         levelOkPaint.setStrokeCap(Paint.Cap.ROUND);
 
-        focusPaint.setColor(0xEEFFD54F);
-        focusPaint.setStrokeWidth(density * 2f);
+        focusPaint.setColor(0xFFF7C631);
+        focusPaint.setStrokeWidth(density * 1.8f);
+        focusPaint.setStrokeCap(Paint.Cap.SQUARE);
         focusPaint.setStyle(Paint.Style.STROKE);
 
-        histBgPaint.setColor(0x99000000);
+        focusDotPaint.setColor(0xFFF7C631);
+        focusDotPaint.setStyle(Paint.Style.FILL);
+
+        histBgPaint.setColor(0xAA0C0C0E);
         histBgPaint.setStyle(Paint.Style.FILL);
 
-        histBarPaint.setColor(0xDDE0E0E0);
-        histBarPaint.setStyle(Paint.Style.FILL);
+        histBorderPaint.setColor(0x2EFFFFFF);
+        histBorderPaint.setStyle(Paint.Style.STROKE);
+        histBorderPaint.setStrokeWidth(Math.max(1f, density * 0.8f));
 
-        histClipPaint.setColor(0xEEFF5252);
+        histFillPaint.setColor(0x77E4E4E7);
+        histFillPaint.setStyle(Paint.Style.FILL);
+
+        histStrokePaint.setColor(0xEEFFFFFF);
+        histStrokePaint.setStyle(Paint.Style.STROKE);
+        histStrokePaint.setStrokeWidth(Math.max(1f, density * 0.9f));
+
+        histClipPaint.setColor(0xEEFF3B30);
         histClipPaint.setStyle(Paint.Style.FILL);
 
-        timerPaint.setColor(0xEEFFFFFF);
-        timerPaint.setTextSize(density * 72f);
+        timerPaint.setColor(0xF2FFFFFF);
+        timerPaint.setTextSize(density * 76f);
         timerPaint.setTextAlign(Paint.Align.CENTER);
         timerPaint.setFakeBoldText(true);
-        timerPaint.setShadowLayer(density * 6f, 0f, 0f, 0xCC000000);
+        timerPaint.setShadowLayer(density * 10f, 0f, 0f, 0xCC000000);
 
         setWillNotDraw(false);
     }
@@ -190,13 +206,36 @@ final class GridOverlayView extends View {
             drawHistogram(canvas, w, h);
         }
         if (focusX >= 0f && focusY >= 0f && android.os.SystemClock.uptimeMillis() < focusHideAtMs) {
-            float half = density * 28f;
-            canvas.drawRect(focusX - half, focusY - half, focusX + half, focusY + half, focusPaint);
+            drawFocusBrackets(canvas, focusX, focusY);
         }
         if (countdownSec > 0) {
             float cy = h * 0.5f - (timerPaint.descent() + timerPaint.ascent()) * 0.5f;
             canvas.drawText(String.valueOf(countdownSec), w * 0.5f, cy, timerPaint);
         }
+    }
+
+    private void drawFocusBrackets(Canvas canvas, float cx, float cy) {
+        float half = density * 24f;
+        float leg = density * 9f;
+        float l = cx - half;
+        float r = cx + half;
+        float t = cy - half;
+        float b = cy + half;
+
+        // Top-left
+        canvas.drawLine(l, t, l + leg, t, focusPaint);
+        canvas.drawLine(l, t, l, t + leg, focusPaint);
+        // Top-right
+        canvas.drawLine(r, t, r - leg, t, focusPaint);
+        canvas.drawLine(r, t, r, t + leg, focusPaint);
+        // Bottom-left
+        canvas.drawLine(l, b, l + leg, b, focusPaint);
+        canvas.drawLine(l, b, l, b - leg, focusPaint);
+        // Bottom-right
+        canvas.drawLine(r, b, r - leg, b, focusPaint);
+        canvas.drawLine(r, b, r, b - leg, focusPaint);
+
+        canvas.drawCircle(cx, cy, density * 2f, focusDotPaint);
     }
 
     private void drawGrid(Canvas canvas, int w, int h) {
@@ -228,10 +267,12 @@ final class GridOverlayView extends View {
             case CamPrefs.GRID_CROSSHAIR: {
                 float cx = w * 0.5f;
                 float cy = h * 0.5f;
-                float len = density * 22f;
-                canvas.drawLine(cx - len, cy, cx + len, cy, gridPaint);
-                canvas.drawLine(cx, cy - len, cx, cy + len, gridPaint);
-                canvas.drawCircle(cx, cy, density * 4f, gridPaint);
+                float len = density * 18f;
+                canvas.drawLine(cx - len, cy, cx - density * 4f, cy, gridPaint);
+                canvas.drawLine(cx + density * 4f, cy, cx + len, cy, gridPaint);
+                canvas.drawLine(cx, cy - len, cx, cy - density * 4f, gridPaint);
+                canvas.drawLine(cx, cy + density * 4f, cx, cy + len, gridPaint);
+                canvas.drawCircle(cx, cy, density * 1.8f, gridPaint);
                 break;
             }
             default:
@@ -243,7 +284,7 @@ final class GridOverlayView extends View {
         if (frameGuide == CamPrefs.GUIDE_OFF) {
             return;
         }
-        float targetAspect; // width / height in current portrait preview box
+        float targetAspect;
         switch (frameGuide) {
             case CamPrefs.GUIDE_239:
                 targetAspect = 1f / 2.39f;
@@ -284,54 +325,65 @@ final class GridOverlayView extends View {
     private void drawHorizonLevel(Canvas canvas, int w, int h) {
         float cx = w * 0.5f;
         float cy = h * 0.5f;
-        float span = density * 56f;
-        // Fixed reference ticks
+        float span = density * 54f;
+        float tick = density * 5f;
+        // Fixed reference end ticks
         canvas.drawLine(cx - span - density * 14f, cy, cx - span - density * 4f, cy, gridPaint);
         canvas.drawLine(cx + span + density * 4f, cy, cx + span + density * 14f, cy, gridPaint);
 
-        // Find deviation from nearest 90-degree cardinal angle
         float mod = ((rollDeg % 90f) + 90f) % 90f;
         float diff = mod > 45f ? mod - 90f : mod;
         boolean level = Math.abs(diff) <= 1.5f;
+        Paint p = level ? levelOkPaint : levelPaint;
 
         canvas.save();
         canvas.rotate(-diff, cx, cy);
-        canvas.drawLine(cx - span, cy, cx + span, cy, level ? levelOkPaint : levelPaint);
+        canvas.drawLine(cx - span, cy, cx + span, cy, p);
+        canvas.drawLine(cx - span, cy - tick, cx - span, cy + tick, p);
+        canvas.drawLine(cx + span, cy - tick, cx + span, cy + tick, p);
         canvas.restore();
     }
 
     private void drawHistogram(Canvas canvas, int w, int h) {
-        float bw = density * 96f;
-        float bh = density * 44f;
-        float right = w - density * 10f;
-        float top = density * 56f;
-        histRect.set(right - bw, top, right, top + bh);
-        canvas.drawRoundRect(histRect, density * 4f, density * 4f, histBgPaint);
+        float bw = density * 98f;
+        float bh = density * 42f;
+        float left = density * 10f;
+        float bottom = h - density * 10f;
+        histRect.set(left, bottom - bh, left + bw, bottom);
+        float r = density * 7f;
+        canvas.drawRoundRect(histRect, r, r, histBgPaint);
+        canvas.drawRoundRect(histRect, r, r, histBorderPaint);
 
-        float pad = density * 3f;
+        float pad = density * 4f;
         float innerW = bw - pad * 2f;
         float innerH = bh - pad * 2f;
         float base = histRect.bottom - pad;
-        float binW = innerW / HIST_BINS;
+        float binW = innerW / (HIST_BINS - 1);
 
         histPath.reset();
+        histLinePath.reset();
         histPath.moveTo(histRect.left + pad, base);
         for (int i = 0; i < HIST_BINS; i++) {
             float frac = Math.min(1f, (float) histBins[i] / histMax);
             float x = histRect.left + pad + i * binW;
             float y = base - frac * innerH;
             histPath.lineTo(x, y);
-            histPath.lineTo(x + binW, y);
+            if (i == 0) {
+                histLinePath.moveTo(x, y);
+            } else {
+                histLinePath.lineTo(x, y);
+            }
         }
-        histPath.lineTo(histRect.right - pad, base);
+        histPath.lineTo(histRect.left + pad + innerW, base);
         histPath.close();
-        canvas.drawPath(histPath, histBarPaint);
+        canvas.drawPath(histPath, histFillPaint);
+        canvas.drawPath(histLinePath, histStrokePaint);
 
-        // Highlight clipped whites in red if rightmost bin is significant
         if (histBins[HIST_BINS - 1] > histMax * 0.12f) {
-            float cx = histRect.right - pad - binW;
+            float clipW = Math.max(density * 2.5f, binW);
             float frac = Math.min(1f, (float) histBins[HIST_BINS - 1] / histMax);
-            canvas.drawRect(cx, base - frac * innerH, histRect.right - pad, base, histClipPaint);
+            canvas.drawRect(histRect.right - pad - clipW, base - frac * innerH,
+                    histRect.right - pad, base, histClipPaint);
         }
     }
 }

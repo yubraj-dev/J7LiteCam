@@ -1,242 +1,491 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#FF000000">
+    android:background="@color/oled_black"
+    android:orientation="vertical">
 
-    <!-- Hardware overlay SurfaceView (fastest, lowest-RAM preview) -->
-    <SurfaceView
-        android:id="@+id/previewSurface"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:layout_gravity="center" />
-
-    <!-- Lightweight viewfinder overlay: grids, aspect guides, horizon, histogram, reticle, timer -->
-    <com.j7lite.cam.GridOverlayView
-        android:id="@+id/gridOverlay"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:layout_gravity="center" />
-
-    <!-- Top status & utility bar -->
+    <!-- 1. Leica-inspired 5-column OLED monospace telemetry bar -->
     <LinearLayout
+        android:id="@+id/telemetryBar"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top"
-        android:background="#A6000000"
+        android:layout_height="46dp"
+        android:background="@color/oled_black"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="8dp"
-        android:paddingTop="6dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="6dp">
+        android:paddingStart="6dp"
+        android:paddingEnd="6dp">
 
-        <TextView
-            android:id="@+id/statusText"
+        <!-- RES · FPS -->
+        <LinearLayout
+            android:id="@+id/resButton"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:fontFamily="monospace"
-            android:maxLines="1"
-            android:text="Initializing..."
-            android:textColor="#FFE8E8E8"
-            android:textSize="9.5sp" />
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical">
 
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.08"
+                android:text="FORMAT"
+                android:textColor="@color/ink_muted"
+                android:textSize="8sp" />
+
+            <TextView
+                android:id="@+id/resValueText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:maxLines="1"
+                android:text="1080p·30"
+                android:textColor="@color/ink_primary"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- BITRATE · CODEC -->
+        <LinearLayout
+            android:id="@+id/bitrateButton"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.08"
+                android:text="RATE"
+                android:textColor="@color/ink_muted"
+                android:textSize="8sp" />
+
+            <TextView
+                android:id="@+id/bitrateValueText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:maxLines="1"
+                android:text="60M"
+                android:textColor="@color/accent_amber"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- NR -->
+        <LinearLayout
+            android:id="@+id/nrButton"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="0.85"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.08"
+                android:text="NR"
+                android:textColor="@color/ink_muted"
+                android:textSize="8sp" />
+
+            <TextView
+                android:id="@+id/nrValueText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:maxLines="1"
+                android:text="HIGH"
+                android:textColor="@color/accent_emerald"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- LUT -->
+        <LinearLayout
+            android:id="@+id/lutQuickButton"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="0.95"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.08"
+                android:text="LUT"
+                android:textColor="@color/ink_muted"
+                android:textSize="8sp" />
+
+            <TextView
+                android:id="@+id/lutValueText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="monospace"
+                android:maxLines="1"
+                android:text="OFF"
+                android:textColor="@color/ink_secondary"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- STAB -->
+        <LinearLayout
+            android:id="@+id/stabButton"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="0.85"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.08"
+                android:text="STAB"
+                android:textColor="@color/ink_muted"
+                android:textSize="8sp" />
+
+            <TextView
+                android:id="@+id/stabValueText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:maxLines="1"
+                android:text="SOFT"
+                android:textColor="@color/accent_emerald"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Subtle hairline divider -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="#FF1A1A1E" />
+
+    <!-- 2. Viewfinder stage (clean, floating circular glass chips & Dynamic Island REC pill) -->
+    <FrameLayout
+        android:id="@+id/viewfinderStage"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="@color/oled_black">
+
+        <SurfaceView
+            android:id="@+id/previewSurface"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center" />
+
+        <com.j7lite.cam.GridOverlayView
+            android:id="@+id/gridOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center" />
+
+        <!-- Floating glass utility pills inside viewfinder top corners -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingTop="10dp"
+            android:paddingEnd="10dp">
+
+            <Button
+                android:id="@+id/flashButton"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_circle_glass"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:padding="0dp"
+                android:stateListAnimator="@null"
+                android:text="FL"
+                android:textColor="@color/ink_primary"
+                android:textSize="9sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/gridButton"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_circle_glass"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:padding="0dp"
+                android:stateListAnimator="@null"
+                android:text="GRD"
+                android:textColor="@color/ink_primary"
+                android:textSize="8.5sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <!-- Dynamic Island REC pill (visible while recording) -->
+            <LinearLayout
+                android:id="@+id/recIsland"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_rec_island"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:visibility="gone">
+
+                <View
+                    android:id="@+id/recDot"
+                    android:layout_width="8dp"
+                    android:layout_height="8dp"
+                    android:layout_marginEnd="7dp"
+                    android:background="@drawable/bg_rec_dot" />
+
+                <TextView
+                    android:id="@+id/recIslandTimer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="00:00"
+                    android:textColor="@color/ink_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/recIslandMeta"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:fontFamily="monospace"
+                    android:text="0.0MB"
+                    android:textColor="@color/ink_secondary"
+                    android:textSize="9.5sp" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <Button
+                android:id="@+id/infoButton"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_circle_glass"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:padding="0dp"
+                android:stateListAnimator="@null"
+                android:text="i"
+                android:textAllCaps="false"
+                android:textColor="@color/ink_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/settingsButton"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_circle_glass"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:padding="0dp"
+                android:stateListAnimator="@null"
+                android:text="SET"
+                android:textColor="@color/accent_amber"
+                android:textSize="8.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Collapsible hardware diagnostics card -->
+        <ScrollView
+            android:id="@+id/infoPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:layout_marginStart="10dp"
+            android:layout_marginTop="52dp"
+            android:layout_marginEnd="10dp"
+            android:background="@drawable/bg_drawer_card"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/infoText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:lineSpacingExtra="2dp"
+                android:padding="12dp"
+                android:textColor="@color/accent_emerald"
+                android:textSize="10sp" />
+        </ScrollView>
+
+        <!-- Floating lens pill bottom-right inside viewfinder -->
         <Button
             android:id="@+id/lensButton"
             android:layout_width="wrap_content"
-            android:layout_height="30dp"
-            android:layout_marginEnd="4dp"
-            android:background="#44FFFFFF"
+            android:layout_height="28dp"
+            android:layout_gravity="bottom|end"
+            android:layout_marginEnd="10dp"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_circle_glass"
             android:minWidth="46dp"
-            android:paddingStart="6dp"
-            android:paddingEnd="6dp"
+            android:minHeight="0dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:stateListAnimator="@null"
             android:text="BACK"
-            android:textColor="#FFFFFFFF"
+            android:textColor="@color/ink_primary"
             android:textSize="9.5sp"
             android:textStyle="bold" />
 
-        <Button
-            android:id="@+id/flashButton"
-            android:layout_width="wrap_content"
-            android:layout_height="30dp"
-            android:layout_marginEnd="4dp"
-            android:background="#44FFFFFF"
-            android:minWidth="42dp"
-            android:paddingStart="5dp"
-            android:paddingEnd="5dp"
-            android:text="FL:OFF"
-            android:textColor="#FFFFFFFF"
-            android:textSize="9sp" />
-
-        <Button
-            android:id="@+id/gridButton"
-            android:layout_width="wrap_content"
-            android:layout_height="30dp"
-            android:layout_marginEnd="4dp"
-            android:background="#44FFFFFF"
-            android:minWidth="38dp"
-            android:paddingStart="5dp"
-            android:paddingEnd="5dp"
-            android:text="GRD"
-            android:textColor="#FFFFFFFF"
-            android:textSize="9sp" />
-
-        <Button
-            android:id="@+id/infoButton"
-            android:layout_width="wrap_content"
-            android:layout_height="30dp"
-            android:layout_marginEnd="4dp"
-            android:background="#44FFFFFF"
-            android:minWidth="40dp"
-            android:paddingStart="5dp"
-            android:paddingEnd="5dp"
-            android:text="@string/info_toggle"
-            android:textColor="#FFFFFFFF"
-            android:textSize="9.5sp" />
-
-        <Button
-            android:id="@+id/settingsButton"
-            android:layout_width="wrap_content"
-            android:layout_height="30dp"
-            android:background="#44FFFFFF"
-            android:minWidth="38dp"
-            android:paddingStart="5dp"
-            android:paddingEnd="5dp"
-            android:text="SET"
-            android:textColor="#FFFFD54F"
-            android:textSize="9.5sp"
-            android:textStyle="bold" />
-    </LinearLayout>
-
-    <!-- Collapsible hardware capability panel -->
-    <ScrollView
-        android:id="@+id/infoPanel"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top"
-        android:layout_marginStart="8dp"
-        android:layout_marginTop="44dp"
-        android:layout_marginEnd="8dp"
-        android:background="#E6101010"
-        android:visibility="gone">
-
+        <!-- Subtle floating status / feedback pill above bottom dock -->
         <TextView
-            android:id="@+id/infoText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:lineSpacingExtra="2dp"
-            android:padding="10dp"
-            android:textColor="#FF90EE90"
-            android:textSize="10.5sp" />
-    </ScrollView>
-
-    <!-- Bottom control dock -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:background="#CC000000"
-        android:orientation="vertical"
-        android:paddingStart="8dp"
-        android:paddingTop="6dp"
-        android:paddingEnd="8dp"
-        android:paddingBottom="10dp">
-
-        <!-- Live metrics / saved confirmation / focus feedback -->
-        <TextView
-            android:id="@+id/metricsText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="4dp"
+            android:id="@+id/statusText"
+            android:layout_width="wrap_content"
+            android:layout_height="24dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_circle_glass"
             android:ellipsize="end"
             android:fontFamily="monospace"
             android:gravity="center"
             android:maxLines="1"
-            android:text="Tap preview to focus"
-            android:textColor="#FFFFD54F"
-            android:textSize="10.5sp" />
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:text="READY"
+            android:textColor="@color/ink_primary"
+            android:textSize="9sp" />
+    </FrameLayout>
 
-        <!-- Collapsible Pro Drawer (hidden by default so viewfinder stays clean) -->
+    <!-- Subtle hairline divider -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="#FF1A1A1E" />
+
+    <!-- 3. Pure OLED Bottom Dock -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/oled_black"
+        android:orientation="vertical"
+        android:paddingStart="12dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="14dp">
+
+        <!-- Collapsible Pro Drawer Card -->
         <LinearLayout
             android:id="@+id/proDrawer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="6dp"
-            android:background="#DD141414"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_drawer_card"
             android:orientation="vertical"
-            android:padding="6dp"
+            android:padding="10dp"
             android:visibility="gone">
 
-            <!-- Pro Drawer tabs -->
+            <!-- Clean underline tabs (Halide Mark III style) -->
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="6dp"
+                android:layout_height="30dp"
+                android:layout_marginBottom="8dp"
                 android:orientation="horizontal">
 
-                <Button
+                <TextView
                     android:id="@+id/tabImg"
                     android:layout_width="0dp"
-                    android:layout_height="28dp"
-                    android:layout_marginEnd="3dp"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
-                    android:background="#CC1565C0"
-                    android:padding="0dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:letterSpacing="0.1"
                     android:text="IMG"
-                    android:textColor="#FFFFFFFF"
+                    android:textColor="@color/accent_amber"
                     android:textSize="10sp"
                     android:textStyle="bold" />
 
-                <Button
+                <TextView
                     android:id="@+id/tabExp"
                     android:layout_width="0dp"
-                    android:layout_height="28dp"
-                    android:layout_marginEnd="3dp"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
-                    android:background="#33FFFFFF"
-                    android:padding="0dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:letterSpacing="0.1"
                     android:text="EXP"
-                    android:textColor="#FFFFFFFF"
-                    android:textSize="10sp" />
+                    android:textColor="@color/ink_muted"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
 
-                <Button
+                <TextView
                     android:id="@+id/tabFoc"
                     android:layout_width="0dp"
-                    android:layout_height="28dp"
-                    android:layout_marginEnd="3dp"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
-                    android:background="#33FFFFFF"
-                    android:padding="0dp"
-                    android:text="FOC/WB"
-                    android:textColor="#FFFFFFFF"
-                    android:textSize="9.5sp" />
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:letterSpacing="0.1"
+                    android:text="FOCUS"
+                    android:textColor="@color/ink_muted"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
 
-                <Button
+                <TextView
                     android:id="@+id/tabLut"
                     android:layout_width="0dp"
-                    android:layout_height="28dp"
-                    android:layout_marginEnd="3dp"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
-                    android:background="#33FFFFFF"
-                    android:padding="0dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:letterSpacing="0.1"
                     android:text="LUT"
-                    android:textColor="#FFFFFFFF"
-                    android:textSize="10sp" />
+                    android:textColor="@color/ink_muted"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
 
-                <Button
+                <TextView
                     android:id="@+id/tabAud"
                     android:layout_width="0dp"
-                    android:layout_height="28dp"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
-                    android:background="#33FFFFFF"
-                    android:padding="0dp"
-                    android:text="AUD"
-                    android:textColor="#FFFFFFFF"
-                    android:textSize="10sp" />
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:letterSpacing="0.1"
+                    android:text="AUDIO"
+                    android:textColor="@color/ink_muted"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
             </LinearLayout>
 
             <!-- IMG panel -->
@@ -249,31 +498,36 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="4dp"
+                    android:layout_marginBottom="6dp"
                     android:orientation="horizontal">
 
                     <Button
                         android:id="@+id/fpsButton"
                         android:layout_width="0dp"
                         android:layout_height="34dp"
-                        android:layout_marginEnd="3dp"
+                        android:layout_marginEnd="5dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="30 FPS"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9.5sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/codecButton"
                         android:layout_width="0dp"
                         android:layout_height="34dp"
-                        android:layout_marginEnd="3dp"
+                        android:layout_marginEnd="5dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="H264"
-                        android:textColor="#FFFFD54F"
+                        android:textColor="@color/accent_amber"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
 
@@ -281,23 +535,28 @@
                         android:id="@+id/edgeButton"
                         android:layout_width="0dp"
                         android:layout_height="34dp"
-                        android:layout_marginEnd="3dp"
+                        android:layout_marginEnd="5dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="SH:OFF"
-                        android:textColor="#FF90EE90"
-                        android:textSize="9.5sp" />
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/colorButton"
                         android:layout_width="0dp"
                         android:layout_height="34dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="STD"
-                        android:textColor="#FFFFFFFF"
+                        android:textColor="@color/ink_primary"
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
@@ -311,52 +570,60 @@
                         android:id="@+id/rotButton"
                         android:layout_width="0dp"
                         android:layout_height="32dp"
-                        android:layout_marginEnd="3dp"
+                        android:layout_marginEnd="5dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="A·9:16"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9.5sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9sp" />
 
                     <Button
                         android:id="@+id/rawButton"
                         android:layout_width="0dp"
                         android:layout_height="32dp"
-                        android:layout_marginEnd="3dp"
+                        android:layout_marginEnd="5dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="RAW:OFF"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9.5sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9sp" />
 
                     <Button
                         android:id="@+id/histToggleButton"
                         android:layout_width="0dp"
                         android:layout_height="32dp"
-                        android:layout_marginEnd="3dp"
+                        android:layout_marginEnd="5dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="HIST:OFF"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="8.5sp" />
 
                     <Button
                         android:id="@+id/horizonToggleButton"
                         android:layout_width="0dp"
                         android:layout_height="32dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="LVL:OFF"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="8.5sp" />
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- EXP panel -->
+            <!-- EXP panel with precision TickRulerView scrubbers -->
             <LinearLayout
                 android:id="@+id/panelExp"
                 android:layout_width="match_parent"
@@ -368,7 +635,7 @@
                     android:id="@+id/evRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="4dp"
+                    android:layout_marginBottom="6dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
@@ -378,31 +645,36 @@
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
                         android:text="EV +0.0"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="10sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
 
-                    <SeekBar
+                    <com.j7lite.cam.TickRulerView
                         android:id="@+id/evSeekBar"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="6dp"
                         android:layout_weight="1" />
 
                     <Button
                         android:id="@+id/aeLockButton"
-                        android:layout_width="62dp"
-                        android:layout_height="28dp"
-                        android:background="#44FFFFFF"
+                        android:layout_width="60dp"
+                        android:layout_height="30dp"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="AE:AUTO"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="8.5sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
                 <LinearLayout
                     android:id="@+id/isoRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="4dp"
+                    android:layout_marginBottom="6dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
@@ -412,24 +684,29 @@
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
                         android:text="ISO AUTO"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="10sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
 
-                    <SeekBar
+                    <com.j7lite.cam.TickRulerView
                         android:id="@+id/isoSeekBar"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="6dp"
                         android:layout_weight="1" />
 
                     <Button
                         android:id="@+id/isoAutoButton"
-                        android:layout_width="62dp"
-                        android:layout_height="28dp"
-                        android:background="#CC2E7D32"
+                        android:layout_width="60dp"
+                        android:layout_height="30dp"
+                        android:background="@drawable/bg_chip_emerald"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="AUTO"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9sp" />
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="8.5sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -445,39 +722,47 @@
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
                         android:text="SS AUTO"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="10sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
 
-                    <SeekBar
+                    <com.j7lite.cam.TickRulerView
                         android:id="@+id/shutterSeekBar"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="6dp"
                         android:layout_weight="1" />
 
                     <Button
                         android:id="@+id/shutter180Button"
                         android:layout_width="34dp"
-                        android:layout_height="28dp"
-                        android:layout_marginEnd="2dp"
-                        android:background="#44FFFFFF"
+                        android:layout_height="30dp"
+                        android:layout_marginEnd="3dp"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="180°"
-                        android:textColor="#FFFFD54F"
-                        android:textSize="8.5sp" />
+                        android:textColor="@color/accent_amber"
+                        android:textSize="8.5sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/shutterAutoButton"
-                        android:layout_width="42dp"
-                        android:layout_height="28dp"
-                        android:background="#CC2E7D32"
+                        android:layout_width="40dp"
+                        android:layout_height="30dp"
+                        android:background="@drawable/bg_chip_emerald"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="AUTO"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="8.5sp" />
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="8.5sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- FOC / WB panel -->
+            <!-- FOCUS / WB panel -->
             <LinearLayout
                 android:id="@+id/panelFoc"
                 android:layout_width="match_parent"
@@ -489,7 +774,7 @@
                     android:id="@+id/mfRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="4dp"
+                    android:layout_marginBottom="6dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
@@ -499,31 +784,36 @@
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
                         android:text="MF AUTO"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="10sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
 
-                    <SeekBar
+                    <com.j7lite.cam.TickRulerView
                         android:id="@+id/mfSeekBar"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="6dp"
                         android:layout_weight="1" />
 
                     <Button
                         android:id="@+id/afLockButton"
-                        android:layout_width="62dp"
-                        android:layout_height="28dp"
-                        android:background="#44FFFFFF"
+                        android:layout_width="60dp"
+                        android:layout_height="30dp"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="AF:CONT"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="8.5sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
                 <LinearLayout
                     android:id="@+id/zoomRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="4dp"
+                    android:layout_marginBottom="6dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
@@ -533,13 +823,14 @@
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
                         android:text="ZOOM 1.0x"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9.5sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9sp"
+                        android:textStyle="bold" />
 
-                    <SeekBar
+                    <com.j7lite.cam.TickRulerView
                         android:id="@+id/zoomSeekBar"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="32dp"
                         android:layout_weight="1" />
                 </LinearLayout>
 
@@ -552,40 +843,49 @@
                         android:id="@+id/wbButton"
                         android:layout_width="0dp"
                         android:layout_height="32dp"
-                        android:layout_marginEnd="3dp"
+                        android:layout_marginEnd="5dp"
                         android:layout_weight="1.2"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="WB:AUTO"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9.5sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/zebraButton"
                         android:layout_width="0dp"
                         android:layout_height="32dp"
-                        android:layout_marginEnd="3dp"
+                        android:layout_marginEnd="5dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="ZEBRA:OFF"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="8.5sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/peakButton"
                         android:layout_width="0dp"
                         android:layout_height="32dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="PEAK:OFF"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="8.5sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- LUT panel -->
+            <!-- LUT panel (Halide Mark III card strip + TickRuler strength) -->
             <LinearLayout
                 android:id="@+id/panelLut"
                 android:layout_width="match_parent"
@@ -596,7 +896,7 @@
                 <HorizontalScrollView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="4dp"
+                    android:layout_marginBottom="8dp"
                     android:scrollbars="none">
 
                     <LinearLayout
@@ -609,7 +909,7 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="4dp"
+                    android:layout_marginBottom="6dp"
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
@@ -619,16 +919,15 @@
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
                         android:text="STR 100%"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9.5sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
 
-                    <SeekBar
+                    <com.j7lite.cam.TickRulerView
                         android:id="@+id/lutStrengthSeekBar"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:max="100"
-                        android:progress="100" />
+                        android:layout_height="32dp"
+                        android:layout_weight="1" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -639,43 +938,51 @@
                     <Button
                         android:id="@+id/importLutButton"
                         android:layout_width="0dp"
-                        android:layout_height="30dp"
-                        android:layout_marginEnd="4dp"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="5dp"
                         android:layout_weight="1.3"
-                        android:background="#CC1565C0"
+                        android:background="@drawable/bg_chip_amber"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="IMPORT .CUBE"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9.5sp"
+                        android:textColor="@color/accent_amber"
+                        android:textSize="9sp"
                         android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/lutBakeButton"
                         android:layout_width="0dp"
-                        android:layout_height="30dp"
-                        android:layout_marginEnd="4dp"
+                        android:layout_height="32dp"
+                        android:layout_marginEnd="5dp"
                         android:layout_weight="1"
-                        android:background="#CC2E7D32"
+                        android:background="@drawable/bg_chip_emerald"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="BAKE:ON"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9.5sp" />
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="9sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/lutDeleteButton"
                         android:layout_width="0dp"
-                        android:layout_height="30dp"
-                        android:layout_weight="0.7"
-                        android:background="#44FF5252"
+                        android:layout_height="32dp"
+                        android:layout_weight="0.65"
+                        android:background="@drawable/bg_chip_red"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="DEL"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="9.5sp"
+                        android:textColor="@color/accent_red"
+                        android:textSize="9sp"
+                        android:textStyle="bold"
                         android:visibility="gone" />
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- AUD panel -->
+            <!-- AUDIO panel with 18-segment LED peak meter -->
             <LinearLayout
                 android:id="@+id/panelAud"
                 android:layout_width="match_parent"
@@ -686,31 +993,37 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="6dp"
+                    android:layout_marginBottom="8dp"
                     android:orientation="horizontal">
 
                     <Button
                         android:id="@+id/audioSourceButton"
                         android:layout_width="0dp"
                         android:layout_height="32dp"
-                        android:layout_marginEnd="4dp"
+                        android:layout_marginEnd="6dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="MIC:CAM"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="10sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
 
                     <Button
                         android:id="@+id/audioMuteButton"
                         android:layout_width="0dp"
                         android:layout_height="32dp"
                         android:layout_weight="1"
-                        android:background="#44FFFFFF"
+                        android:background="@drawable/bg_chip_idle"
+                        android:minHeight="0dp"
                         android:padding="0dp"
+                        android:stateListAnimator="@null"
                         android:text="MUTE:OFF"
-                        android:textColor="#FFFFFFFF"
-                        android:textSize="10sp" />
+                        android:textColor="@color/ink_primary"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -720,158 +1033,176 @@
                     android:orientation="horizontal">
 
                     <TextView
-                        android:layout_width="48dp"
+                        android:layout_width="42dp"
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
-                        android:text="LEVEL"
-                        android:textColor="#FFCCCCCC"
-                        android:textSize="9.5sp" />
+                        android:letterSpacing="0.06"
+                        android:text="PEAK"
+                        android:textColor="@color/ink_muted"
+                        android:textSize="9sp" />
 
-                    <ProgressBar
+                    <com.j7lite.cam.AudioMeterView
                         android:id="@+id/audioPeakBar"
-                        style="@android:style/Widget.ProgressBar.Horizontal"
                         android:layout_width="0dp"
-                        android:layout_height="10dp"
-                        android:layout_weight="1"
-                        android:max="100"
-                        android:progress="0" />
+                        android:layout_height="12dp"
+                        android:layout_weight="1" />
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Compact 1-tap quick strip: Res | Bitrate | NR | LUT | STAB -->
-        <LinearLayout
+        <!-- Compact feedback / telemetry readout line -->
+        <TextView
+            android:id="@+id/metricsText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
+            android:layout_marginBottom="6dp"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
             android:gravity="center"
-            android:orientation="horizontal">
+            android:maxLines="1"
+            android:text="Tap viewfinder to focus · Pinch to zoom"
+            android:textColor="@color/ink_secondary"
+            android:textSize="9.5sp" />
 
-            <Button
-                android:id="@+id/resButton"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginEnd="3dp"
-                android:layout_weight="1"
-                android:background="#44FFFFFF"
-                android:padding="0dp"
-                android:text="1080p"
-                android:textColor="#FFFFFFFF"
-                android:textSize="10sp" />
+        <!-- Compact segmented VIDEO / PHOTO pill switcher -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="30dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_mode_track"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:padding="3dp">
 
-            <Button
-                android:id="@+id/bitrateButton"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginEnd="3dp"
-                android:layout_weight="1"
-                android:background="#44FFFFFF"
-                android:padding="0dp"
-                android:text="60M"
-                android:textColor="#FFFFD54F"
+            <TextView
+                android:id="@+id/modeVideoPill"
+                android:layout_width="68dp"
+                android:layout_height="match_parent"
+                android:background="@drawable/bg_mode_pill_active"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:letterSpacing="0.08"
+                android:text="VIDEO"
+                android:textColor="@color/ink_primary"
                 android:textSize="10sp"
                 android:textStyle="bold" />
 
-            <Button
-                android:id="@+id/nrButton"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginEnd="3dp"
-                android:layout_weight="1"
-                android:background="#44FFFFFF"
-                android:padding="0dp"
-                android:text="NR:HIGH"
-                android:textColor="#FF90EE90"
-                android:textSize="9.5sp" />
-
-            <Button
-                android:id="@+id/lutQuickButton"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_marginEnd="3dp"
-                android:layout_weight="1"
-                android:background="#44FFFFFF"
-                android:padding="0dp"
-                android:text="LUT:OFF"
-                android:textColor="#FFFFFFFF"
-                android:textSize="9sp" />
-
-            <Button
-                android:id="@+id/stabButton"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_weight="1"
-                android:background="#CC2E7D32"
-                android:padding="0dp"
-                android:text="STAB:SOFT"
-                android:textColor="#FFFFFFFF"
-                android:textSize="9sp"
+            <TextView
+                android:id="@+id/modePhotoPill"
+                android:layout_width="68dp"
+                android:layout_height="match_parent"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:letterSpacing="0.08"
+                android:text="PHOTO"
+                android:textColor="@color/ink_muted"
+                android:textSize="10sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Primary action row: VIDEO/PHOTO | FLIP or PAUSE | REC/SNAP | TIMER | PRO -->
+        <!-- Iconic Capture Row: [TIMER] — [FLIP/PAUSE] — [SHUTTER RING] — [PRO] — [RATIO] -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="76dp"
             android:gravity="center"
             android:orientation="horizontal">
 
             <Button
-                android:id="@+id/modeButton"
-                android:layout_width="58dp"
-                android:layout_height="44dp"
-                android:layout_marginEnd="6dp"
-                android:background="#44FFFFFF"
+                android:id="@+id/timerButton"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_circle_dark"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
                 android:padding="0dp"
-                android:text="VIDEO"
-                android:textColor="#FFFFFFFF"
-                android:textSize="9.5sp"
+                android:stateListAnimator="@null"
+                android:text="0s"
+                android:textColor="@color/ink_secondary"
+                android:textSize="10sp"
                 android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
 
             <Button
                 android:id="@+id/flipOrPauseButton"
-                android:layout_width="54dp"
-                android:layout_height="44dp"
-                android:layout_marginEnd="10dp"
-                android:background="#44FFFFFF"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_circle_dark"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
                 android:padding="0dp"
+                android:stateListAnimator="@null"
                 android:text="FLIP"
-                android:textColor="#FFFFFFFF"
-                android:textSize="9.5sp" />
-
-            <Button
-                android:id="@+id/recButton"
-                android:layout_width="116dp"
-                android:layout_height="52dp"
-                android:background="#FFE53935"
-                android:text="@string/rec_start"
-                android:textColor="#FFFFFFFF"
-                android:textSize="14sp"
+                android:textColor="@color/ink_primary"
+                android:textSize="9sp"
                 android:textStyle="bold" />
 
-            <Button
-                android:id="@+id/timerButton"
-                android:layout_width="54dp"
-                android:layout_height="44dp"
-                android:layout_marginStart="10dp"
-                android:layout_marginEnd="6dp"
-                android:background="#44FFFFFF"
-                android:padding="0dp"
-                android:text="0s"
-                android:textColor="#FFFFFFFF"
-                android:textSize="10sp" />
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <!-- Leica / iOS-style Outer Ring + Morphing Core Shutter/REC button -->
+            <FrameLayout
+                android:id="@+id/recButton"
+                android:layout_width="74dp"
+                android:layout_height="74dp"
+                android:background="@drawable/bg_shutter_ring"
+                android:clickable="true"
+                android:focusable="true">
+
+                <View
+                    android:id="@+id/shutterCore"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_shutter_core_video" />
+            </FrameLayout>
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
 
             <Button
                 android:id="@+id/proButton"
-                android:layout_width="58dp"
-                android:layout_height="44dp"
-                android:background="#44FFFFFF"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_circle_dark"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
                 android:padding="0dp"
+                android:stateListAnimator="@null"
                 android:text="PRO"
-                android:textColor="#FFFFD54F"
-                android:textSize="10sp"
+                android:textColor="@color/accent_amber"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <Button
+                android:id="@+id/ratioQuickButton"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_circle_dark"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:padding="0dp"
+                android:stateListAnimator="@null"
+                android:text="9:16"
+                android:textColor="@color/ink_secondary"
+                android:textSize="8.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
-</FrameLayout>
+</LinearLayout>
