@@ -224,7 +224,9 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
     private int thumbFbo = 0;
     private int thumbTexId = 0;
     private int lutTexId = 0;
+    private int dummyLutTexId = 0;
     private int lutSize = 0;
+    private volatile int lastGlError = 0;
     private boolean lutUploaded = false;
     private LutLoader.LutData pendingLut = null;
     private boolean pendingLutClear = false;
@@ -392,7 +394,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
 
     String getDiagnostics() {
         return "GL Rot  : " + previewRotationDeg + " deg | EncRot: " + encoderRotationDeg + " deg\n"
-                + "View    : " + previewWidth + "x" + previewHeight + "\n"
+                + "View    : " + previewWidth + "x" + previewHeight + " | GLErr: " + lastGlError + "\n"
                 + "TexMat  : " + lastTexMatrixStr;
     }
 
@@ -802,23 +804,32 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
 
         if (isMain) {
             GLES20.glUniform1i(mainColorModeLoc, colorMode);
+            // ALWAYS keep sampler2D uLutTex on unit 1 so it NEVER collides with samplerExternalOES on unit 0
+            // (Adreno & Mali drivers silently abort glDrawArrays with GL_INVALID_OPERATION otherwise).
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
             if (useLut && lutTexId != 0 && lutSize > 1) {
-                GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId);
                 GLES20.glUniform1i(mainLutTexLoc, 1);
                 GLES20.glUniform1i(mainLutEnabledLoc, 1);
                 GLES20.glUniform1f(mainLutSizeLoc, (float) lutSize);
                 GLES20.glUniform1f(mainLutStrengthLoc, lutStrength);
             } else {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, dummyLutTexId);
+                GLES20.glUniform1i(mainLutTexLoc, 1);
                 GLES20.glUniform1i(mainLutEnabledLoc, 0);
                 GLES20.glUniform1f(mainLutSizeLoc, 2.0f);
                 GLES20.glUniform1f(mainLutStrengthLoc, 0.0f);
             }
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             GLES20.glUniform1i(mainShowZebrasLoc, zebras ? 1 : 0);
             GLES20.glUniform1i(mainShowPeakingLoc, peaking ? 1 : 0);
         }
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        int err = GLES20.glGetError();
+        if (err != GLES20.GL_NO_ERROR) {
+            lastGlError = err;
+        }
 
         GLES20.glDisableVertexAttribArray(posLoc);
         GLES20.glDisableVertexAttribArray(texLoc);
@@ -899,14 +910,25 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         lumaShiftLoc = GLES20.glGetUniformLocation(lumaProgram, "uShift");
         lumaMirrorLoc = GLES20.glGetUniformLocation(lumaProgram, "uMirror");
 
-        int[] texIds = new int[2];
-        GLES20.glGenTextures(2, texIds, 0);
+        int[] texIds = new int[3];
+        GLES20.glGenTextures(3, texIds, 0);
         oesTexId = texIds[0];
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+
+        dummyLutTexId = texIds[2];
+        ByteBuffer px = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder());
+        px.put(new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}).position(0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, dummyLutTexId);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
 
         thumbTexId = texIds[1];
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, thumbTexId);
@@ -971,10 +993,11 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
                 GLES20.glDeleteFramebuffers(1, new int[]{thumbFbo}, 0);
                 thumbFbo = 0;
             }
-            if (oesTexId != 0 || thumbTexId != 0) {
-                GLES20.glDeleteTextures(2, new int[]{oesTexId, thumbTexId}, 0);
+            if (oesTexId != 0 || thumbTexId != 0 || dummyLutTexId != 0) {
+                GLES20.glDeleteTextures(3, new int[]{oesTexId, thumbTexId, dummyLutTexId}, 0);
                 oesTexId = 0;
                 thumbTexId = 0;
+                dummyLutTexId = 0;
             }
             if (lutTexId != 0) {
                 GLES20.glDeleteTextures(1, new int[]{lutTexId}, 0);

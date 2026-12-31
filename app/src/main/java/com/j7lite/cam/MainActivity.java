@@ -1909,15 +1909,19 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     private void startCameraSession() {
+        startCameraSessionWithFallback(true, true);
+    }
+
+    private void startCameraSessionWithFallback(final boolean includeJpeg, final boolean includeRaw) {
         if (cameraDevice == null || glInputSurface == null || bgHandler == null) return;
         closeCaptureSession();
         try {
             List<Surface> targets = new ArrayList<>();
             targets.add(glInputSurface);
-            if (jpegReader != null) {
+            if (includeJpeg && jpegReader != null) {
                 targets.add(jpegReader.getSurface());
             }
-            if (rawReader != null) {
+            if (includeRaw && rawReader != null) {
                 targets.add(rawReader.getSurface());
             }
 
@@ -1937,11 +1941,26 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
                         @Override
                         public void onConfigureFailed(CameraCaptureSession session) {
-                            updateStatus("Camera session failed");
+                            if (includeRaw && rawReader != null) {
+                                startCameraSessionWithFallback(includeJpeg, false);
+                            } else if (includeJpeg && jpegReader != null) {
+                                startCameraSessionWithFallback(false, false);
+                                uiHandler.post(() -> metricsText.setText("Preview-only mode (JPEG stream rejected)"));
+                            } else {
+                                updateStatus("Camera session failed");
+                                uiHandler.post(() -> metricsText.setText("Camera session configure failed"));
+                            }
                         }
                     }, bgHandler);
-        } catch (CameraAccessException e) {
-            updateStatus("Session error: " + e.getMessage());
+        } catch (CameraAccessException | IllegalArgumentException e) {
+            if (includeRaw && rawReader != null) {
+                startCameraSessionWithFallback(includeJpeg, false);
+            } else if (includeJpeg && jpegReader != null) {
+                startCameraSessionWithFallback(false, false);
+            } else {
+                updateStatus("Session error: " + e.getMessage());
+                uiHandler.post(() -> metricsText.setText("Session error: " + e.getMessage()));
+            }
         }
     }
 
