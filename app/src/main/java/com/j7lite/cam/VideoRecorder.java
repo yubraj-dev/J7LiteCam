@@ -22,13 +22,15 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Zero-copy hardware H.264 + AAC MP4 recorder using MediaCodec Surface input and MediaMuxer.
- * Runs encoding completely on Exynos hardware silicon for zero UI/CPU lag on Galaxy J7 Prime.
+ * Zero-copy hardware H.264 / H.265 (HEVC) + AAC MP4 recorder using MediaCodec Surface input
+ * and MediaMuxer. Supports pause/resume with continuous A/V sync, audio source selection,
+ * live mute, peak meter readout, and custom file prefix.
  */
 final class VideoRecorder {
     private static final int VIDEO_IFRAME_INTERVAL_SEC = 1;
@@ -42,12 +44,16 @@ final class VideoRecorder {
     private final int videoBitrateBps;
     private final int orientationDegrees;
     private final boolean recordAudio;
+    private final boolean useHevc;
+    private final int audioSourcePref;
+    private final String filePrefix;
 
     private MediaCodec videoEncoder;
     private Surface inputSurface;
     private MediaCodec audioEncoder;
     private AudioRecord audioRecord;
     private int audioSampleRate = 48_000;
+    private String activeMime = MediaFormat.MIMETYPE_VIDEO_AVC;
 
     private MediaMuxer muxer;
     private File outputFile;
@@ -63,7 +69,14 @@ final class VideoRecorder {
 
     private volatile boolean isRunning = false;
     private volatile boolean stopRequested = false;
+    private volatile boolean paused = false;
+    private volatile boolean audioMuted = false;
+    private volatile float audioPeak = 0f;
     private volatile String fatalError = null;
+
+    // Video pause gap compensation inside drainVideoLoop (clock-source agnostic)
+    private volatile boolean justResumedVideo = false;
+    private volatile long pausedAccumUs = 0L;
 
     private Thread videoDrainThread;
     private Thread audioThread;
@@ -78,7 +91,11 @@ final class VideoRecorder {
             int fps,
             int videoBitrateBps,
             int orientationDegrees,
-            boolean recordAudio
+            boolean recordAudio,
+            boolean useHevc,
+            int audioSourcePref,
+            boolean audioMuted,
+            String filePrefix
     ) {
         this.context = context.getApplicationContext();
         this.width = width;
@@ -87,6 +104,10 @@ final class VideoRecorder {
         this.videoBitrateBps = videoBitrateBps;
         this.orientationDegrees = orientationDegrees;
         this.recordAudio = recordAudio;
+        this.useHevc = useHevc;
+        this.audioSourcePref = audioSourcePref;
+        this.audioMuted = audioMuted;
+        this.filePrefix = CamPrefs.sanitizePrefix(filePrefix);
     }
 
     Surface prepare() throws IOException {
@@ -122,10 +143,40 @@ final class VideoRecorder {
         }
     }
 
-    /**
-     * Call AFTER Camera2 has stopped targeting getInputSurface().
-     */
+    void setPaused(boolean shouldPause) {
+        if (paused == shouldPause) {
+            return;
+        }
+        if (shouldPause) {
+            paused = true;
+            audioPeak = 0f;
+        } else {
+            justResumedVideo = true;
+            paused = false;
+        }
+    }
+
+    boolean isPaused() {
+        return paused;
+    }
+
+    void setAudioMuted(boolean muted) {
+        this.audioMuted = muted;
+        if (muted) {
+            audioPeak = 0f;
+        }
+    }
+
+    float getAudioPeak() {
+        return audioPeak;
+    }
+
+    String getActiveCodecLabel() {
+        return MediaFormat.MIMETYPE_VIDEO_HEVC.equals(activeMime) ? "HEVC" : "H264";
+    }
+
     String stopAndFinalize() {
+        setPaused(false);
         stopRequested = true;
 
         try {
@@ -133,7 +184,6 @@ final class VideoRecorder {
                 videoEncoder.signalEndOfInputStream();
             }
         } catch (IllegalStateException ignored) {
-            // Encoder already stopped or errored
         }
 
         if (videoDrainThread != null) {
@@ -202,97 +252,121 @@ final class VideoRecorder {
     }
 
     private void configureVideoEncoder() throws IOException {
-        MediaFormat baseFormat = buildVideoFormat(videoBitrateBps, true, true);
-        try {
-            videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            videoEncoder.configure(baseFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-        } catch (IllegalArgumentException | MediaCodec.CodecException firstEx) {
-            safeReleaseCodec(videoEncoder);
-            try {
-                // Retry without explicit High Profile (let Exynos MFC pick its optimal profile)
-                videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-                videoEncoder.configure(buildVideoFormat(videoBitrateBps, false, true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            } catch (IllegalArgumentException | MediaCodec.CodecException secondEx) {
-                safeReleaseCodec(videoEncoder);
-                try {
-                    // Retry with default profile and bitrate mode
-                    videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-                    videoEncoder.configure(buildVideoFormat(videoBitrateBps, false, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-                } catch (IllegalArgumentException | MediaCodec.CodecException thirdEx) {
-                    safeReleaseCodec(videoEncoder);
-                    // Final fallback: cap to 40 Mbps if the Exynos MFC driver strictly rejects >40 Mbps
-                    int safeBitrate = Math.min(videoBitrateBps, 40_000_000);
-                    videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-                    videoEncoder.configure(buildVideoFormat(safeBitrate, false, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-                }
-            }
+        if (useHevc && tryConfigureCodec(MediaFormat.MIMETYPE_VIDEO_HEVC)) {
+            activeMime = MediaFormat.MIMETYPE_VIDEO_HEVC;
+            inputSurface = videoEncoder.createInputSurface();
+            return;
         }
+        if (!tryConfigureCodec(MediaFormat.MIMETYPE_VIDEO_AVC)) {
+            throw new IOException("No compatible video encoder for " + width + "x" + height);
+        }
+        activeMime = MediaFormat.MIMETYPE_VIDEO_AVC;
         inputSurface = videoEncoder.createInputSurface();
     }
 
-    private MediaFormat buildVideoFormat(int bitrateBps, boolean highProfile, boolean vbrMode) {
-        MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+    private boolean tryConfigureCodec(String mime) {
+        boolean isHevc = MediaFormat.MIMETYPE_VIDEO_HEVC.equals(mime);
+        int[][] attempts = {
+                {1, 1}, // explicit profile + VBR
+                {0, 1}, // default profile + VBR
+                {0, 0}  // default profile + default bitrate mode
+        };
+        for (int[] a : attempts) {
+            MediaCodec codec = null;
+            try {
+                codec = MediaCodec.createEncoderByType(mime);
+                MediaFormat fmt = buildVideoFormat(mime, isHevc, a[0] == 1, a[1] == 1);
+                codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                videoEncoder = codec;
+                return true;
+            } catch (Exception ignored) {
+                safeReleaseCodec(codec);
+            }
+        }
+        return false;
+    }
+
+    private MediaFormat buildVideoFormat(String mime, boolean isHevc, boolean explicitProfile, boolean vbrMode) {
+        MediaFormat format = MediaFormat.createVideoFormat(mime, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, videoBitrateBps);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, VIDEO_IFRAME_INTERVAL_SEC);
         if (vbrMode) {
             format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
         }
-        if (highProfile) {
-            format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
+        if (explicitProfile) {
+            if (isHevc) {
+                format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain);
+            } else {
+                format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
+            }
         }
         return format;
     }
 
+    private int resolveAudioSource() {
+        if (audioSourcePref == CamPrefs.AUDIO_MIC) {
+            return MediaRecorder.AudioSource.MIC;
+        }
+        if (audioSourcePref == CamPrefs.AUDIO_UNPROCESSED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            return MediaRecorder.AudioSource.UNPROCESSED;
+        }
+        return MediaRecorder.AudioSource.CAMCORDER;
+    }
+
     private boolean configureAudioPipeline() {
+        int[] sources = new int[]{resolveAudioSource(), MediaRecorder.AudioSource.CAMCORDER, MediaRecorder.AudioSource.MIC};
         int[] candidateRates = {48_000, 44_100};
-        for (int rate : candidateRates) {
-            int minBuf = AudioRecord.getMinBufferSize(
-                    rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-            if (minBuf <= 0) {
-                continue;
-            }
-            AudioRecord ar = null;
-            MediaCodec ac = null;
-            try {
-                ar = new AudioRecord(
-                        MediaRecorder.AudioSource.CAMCORDER,
-                        rate,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        Math.max(minBuf * 2, 8192)
-                );
-                if (ar.getState() != AudioRecord.STATE_INITIALIZED) {
-                    ar.release();
+        for (int src : sources) {
+            for (int rate : candidateRates) {
+                int minBuf = AudioRecord.getMinBufferSize(
+                        rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                if (minBuf <= 0) {
                     continue;
                 }
+                AudioRecord ar = null;
+                MediaCodec ac = null;
+                try {
+                    ar = new AudioRecord(
+                            src,
+                            rate,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            Math.max(minBuf * 2, 8192)
+                    );
+                    if (ar.getState() != AudioRecord.STATE_INITIALIZED) {
+                        ar.release();
+                        continue;
+                    }
 
-                MediaFormat af = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 1);
-                af.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-                af.setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BITRATE_BPS);
-                af.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(minBuf * 2, 16384));
+                    MediaFormat af = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, 1);
+                    af.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+                    af.setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BITRATE_BPS);
+                    af.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(minBuf * 2, 16384));
 
-                ac = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
-                ac.configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    ac = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+                    ac.configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
 
-                audioSampleRate = rate;
-                audioRecord = ar;
-                audioEncoder = ac;
-                return true;
-            } catch (Exception ignored) {
-                if (ar != null) {
-                    ar.release();
+                    audioSampleRate = rate;
+                    audioRecord = ar;
+                    audioEncoder = ac;
+                    return true;
+                } catch (Exception ignored) {
+                    if (ar != null) {
+                        ar.release();
+                    }
+                    safeReleaseCodec(ac);
                 }
-                safeReleaseCodec(ac);
             }
         }
         return false;
     }
 
     private void prepareOutputMuxer() throws IOException {
-        String name = "J7VID_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4";
+        String name = filePrefix + "_"
+                + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4";
         displayPath = "DCIM/J7LiteCam/" + name;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -326,6 +400,8 @@ final class VideoRecorder {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         long firstPtsUs = -1L;
         long lastPtsUs = -1L;
+        long lastRawPtsUs = -1L;
+        long frameStepUs = 1_000_000L / Math.max(1, fps);
 
         try {
             while (true) {
@@ -343,10 +419,19 @@ final class VideoRecorder {
                     }
 
                     if (outBuf != null && info.size > 0 && isMuxerReady()) {
+                        long rawPtsUs = info.presentationTimeUs;
                         if (firstPtsUs < 0) {
-                            firstPtsUs = info.presentationTimeUs;
+                            firstPtsUs = rawPtsUs;
+                        } else if (justResumedVideo && lastRawPtsUs >= 0) {
+                            long gapUs = rawPtsUs - lastRawPtsUs - frameStepUs;
+                            if (gapUs > 0) {
+                                pausedAccumUs += gapUs;
+                            }
+                            justResumedVideo = false;
                         }
-                        long normalizedPts = info.presentationTimeUs - firstPtsUs;
+                        lastRawPtsUs = rawPtsUs;
+
+                        long normalizedPts = rawPtsUs - firstPtsUs - pausedAccumUs;
                         if (normalizedPts <= lastPtsUs) {
                             normalizedPts = lastPtsUs + 1;
                         }
@@ -399,10 +484,27 @@ final class VideoRecorder {
                             inBuf.clear();
                             int maxRead = Math.min(inBuf.remaining(), pcmBuf.length);
                             int read = audioRecord.read(pcmBuf, 0, maxRead);
-                            if (read > 0) {
+                            if (paused) {
+                                // Drain mic buffer without queuing so audio stays paused & synced
+                                audioPeak = 0f;
+                                audioEncoder.queueInputBuffer(
+                                        inIdx, 0, 0, (totalSamplesRead * 1_000_000L) / audioSampleRate, 0);
+                            } else if (read > 0) {
+                                if (audioMuted) {
+                                    Arrays.fill(pcmBuf, 0, read, (byte) 0);
+                                    audioPeak = 0f;
+                                } else {
+                                    int peak = 0;
+                                    for (int i = 0; i + 1 < read; i += 2) {
+                                        short s = (short) ((pcmBuf[i] & 0xFF) | (pcmBuf[i + 1] << 8));
+                                        int a = Math.abs(s);
+                                        if (a > peak) peak = a;
+                                    }
+                                    audioPeak = Math.min(1f, peak / 32767f);
+                                }
                                 inBuf.put(pcmBuf, 0, read);
                                 long ptsUs = (totalSamplesRead * 1_000_000L) / audioSampleRate;
-                                totalSamplesRead += (read / 2); // 16-bit mono = 2 bytes/sample
+                                totalSamplesRead += (read / 2);
                                 audioEncoder.queueInputBuffer(inIdx, 0, read, ptsUs, 0);
                             } else {
                                 audioEncoder.queueInputBuffer(
@@ -451,7 +553,6 @@ final class VideoRecorder {
                         break;
                     }
                 } else if (eosQueued && outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                    // Keep waiting briefly until EOS drains cleanly
                     if (!isRunning) {
                         break;
                     }
@@ -461,6 +562,8 @@ final class VideoRecorder {
             if (fatalError == null) {
                 fatalError = "Audio encoder error: " + e.getMessage();
             }
+        } finally {
+            audioPeak = 0f;
         }
     }
 

@@ -4,5 +4,6 @@
     <string name="info_toggle">INFO</string>
     <string name="rec_start">REC</string>
     <string name="rec_stop">STOP</string>
+    <string name="photo_snap">SNAP</string>
     <string name="grant_permission">Camera permission is required.</string>
 </resources>

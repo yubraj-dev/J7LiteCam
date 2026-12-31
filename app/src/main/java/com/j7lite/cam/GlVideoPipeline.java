@@ -17,15 +17,29 @@ import android.view.Surface;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Zero-copy OpenGL ES 2.0 pipeline connecting Camera2 SurfaceTexture to BOTH the preview
- * SurfaceView and MediaCodec encoder Surface, with real-time GPU stabilization (no CPU YUV copy).
+ * SurfaceView and MediaCodec encoder Surface.
+ *
+ * Features:
+ *  - Real-time gyro-free optical stabilization (no CPU YUV copy)
+ *  - Tamed grain-free STD / FLAT / LOG color profiles
+ *  - Universal GLES 2.0 3D LUT (.cube) via 2D atlas with trilinear slice interpolation
+ *  - Preview-only Zebra clipping stripes (95%) and Focus Peaking (NEVER baked into MP4)
+ *  - Front-camera horizontal mirroring (preview + optional encoder mirror)
+ *  - Live 32-bin luma histogram callback reusing the 36x64 thumbnail buffer
+ *  - Pause/resume encoder gating
  */
 final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
     private static final int EGL_RECORDABLE_ANDROID = 0x3142;
+
+    static final int COLOR_STD = 0;
+    static final int COLOR_FLAT = 1;
+    static final int COLOR_LOG = 2;
 
     private static final String VERTEX_SHADER =
             "attribute vec4 aPosition;\n" +
@@ -34,44 +48,96 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
             "uniform mat4 uTexMatrix;\n" +
             "uniform float uZoom;\n" +
             "uniform vec2 uShift;\n" +
+            "uniform vec2 uMirror;\n" +
             "varying vec2 vTexCoord;\n" +
             "void main() {\n" +
-            "    gl_Position = uPosMatrix * aPosition;\n" +
+            "    vec4 pos = uPosMatrix * aPosition;\n" +
+            "    pos.xy *= uMirror;\n" +
+            "    gl_Position = pos;\n" +
             "    vec2 centered = aTexCoord - vec2(0.5, 0.5);\n" +
             "    vec2 stabUV = clamp(centered / uZoom + vec2(0.5 + uShift.x, 0.5 + uShift.y), 0.0, 1.0);\n" +
             "    vTexCoord = (uTexMatrix * vec4(stabUV, 0.0, 1.0)).xy;\n" +
             "}\n";
 
-    static final int COLOR_STD = 0;
-    static final int COLOR_FLAT = 1;
-    static final int COLOR_LOG = 2;
-
     private static final String FRAGMENT_SHADER =
             "#extension GL_OES_EGL_image_external : require\n" +
             "precision mediump float;\n" +
             "uniform samplerExternalOES sTexture;\n" +
+            "uniform sampler2D uLutTex;\n" +
             "uniform int uColorMode;\n" +
+            "uniform int uLutEnabled;\n" +
+            "uniform float uLutSize;\n" +
+            "uniform float uLutStrength;\n" +
+            "uniform int uShowZebras;\n" +
+            "uniform int uShowPeaking;\n" +
             "varying vec2 vTexCoord;\n" +
+            "\n" +
             "vec3 applyFlat(vec3 c) {\n" +
             "    vec3 lin = pow(max(c, vec3(0.0001)), vec3(2.2));\n" +
-            "    vec3 logc = log(lin * 6.0 + vec3(1.0)) * 0.5138983;\n" +
-            "    logc = logc * 0.88 + vec3(0.04);\n" +
-            "    float luma = dot(logc, vec3(0.2126, 0.7152, 0.0722));\n" +
-            "    return clamp(mix(vec3(luma), logc, 0.78), 0.0, 1.0);\n" +
+            "    vec3 soft = log(lin * 3.0 + vec3(1.0)) * 0.7213475;\n" +
+            "    vec3 outc = mix(c, soft * 0.94 + vec3(0.025), 0.58);\n" +
+            "    float luma = dot(outc, vec3(0.2126, 0.7152, 0.0722));\n" +
+            "    return clamp(mix(vec3(luma), outc, 0.86), 0.0, 1.0);\n" +
             "}\n" +
+            "\n" +
             "vec3 applyLog(vec3 c) {\n" +
             "    vec3 lin = pow(max(c, vec3(0.0001)), vec3(2.2));\n" +
-            "    vec3 logc = log(lin * 24.0 + vec3(1.0)) * 0.3106675;\n" +
-            "    logc = logc * 0.86 + vec3(0.07);\n" +
+            "    vec3 logc = log(lin * 8.0 + vec3(1.0)) * 0.4551196;\n" +
+            "    logc = logc * 0.92 + vec3(0.03);\n" +
             "    float luma = dot(logc, vec3(0.2126, 0.7152, 0.0722));\n" +
-            "    return clamp(mix(vec3(luma), logc, 0.62), 0.0, 1.0);\n" +
+            "    return clamp(mix(vec3(luma), logc, 0.72), 0.0, 1.0);\n" +
             "}\n" +
+            "\n" +
+            "vec3 applyLut3D(vec3 color) {\n" +
+            "    float maxIdx = uLutSize - 1.0;\n" +
+            "    float blue = clamp(color.b, 0.0, 1.0) * maxIdx;\n" +
+            "    float slice0 = floor(blue);\n" +
+            "    float slice1 = min(slice0 + 1.0, maxIdx);\n" +
+            "    float frac = blue - slice0;\n" +
+            "    float invW = 1.0 / (uLutSize * uLutSize);\n" +
+            "    float invH = 1.0 / uLutSize;\n" +
+            "    float xBase = 0.5 + clamp(color.r, 0.0, 1.0) * maxIdx;\n" +
+            "    float v = (0.5 + clamp(color.g, 0.0, 1.0) * maxIdx) * invH;\n" +
+            "    vec3 c0 = texture2D(uLutTex, vec2((slice0 * uLutSize + xBase) * invW, v)).rgb;\n" +
+            "    vec3 c1 = texture2D(uLutTex, vec2((slice1 * uLutSize + xBase) * invW, v)).rgb;\n" +
+            "    return mix(c0, c1, frac);\n" +
+            "}\n" +
+            "\n" +
+            "float lumaOf(vec3 c) {\n" +
+            "    return dot(c, vec3(0.2126, 0.7152, 0.0722));\n" +
+            "}\n" +
+            "\n" +
             "void main() {\n" +
             "    vec3 rgb = texture2D(sTexture, vTexCoord).rgb;\n" +
             "    if (uColorMode == 1) {\n" +
             "        rgb = applyFlat(rgb);\n" +
             "    } else if (uColorMode == 2) {\n" +
             "        rgb = applyLog(rgb);\n" +
+            "    }\n" +
+            "    if (uLutEnabled == 1) {\n" +
+            "        vec3 graded = applyLut3D(rgb);\n" +
+            "        rgb = mix(rgb, graded, uLutStrength);\n" +
+            "    }\n" +
+            "    if (uShowPeaking == 1) {\n" +
+            "        vec2 d = vec2(0.0014, 0.0008);\n" +
+            "        float lC = lumaOf(texture2D(sTexture, vTexCoord).rgb);\n" +
+            "        float lR = lumaOf(texture2D(sTexture, clamp(vTexCoord + vec2(d.x, 0.0), 0.0, 1.0)).rgb);\n" +
+            "        float lL = lumaOf(texture2D(sTexture, clamp(vTexCoord - vec2(d.x, 0.0), 0.0, 1.0)).rgb);\n" +
+            "        float lU = lumaOf(texture2D(sTexture, clamp(vTexCoord + vec2(0.0, d.y), 0.0, 1.0)).rgb);\n" +
+            "        float lD = lumaOf(texture2D(sTexture, clamp(vTexCoord - vec2(0.0, d.y), 0.0, 1.0)).rgb);\n" +
+            "        float edge = abs(lR - lL) + abs(lU - lD) + abs(4.0 * lC - lR - lL - lU - lD) * 0.4;\n" +
+            "        if (edge > 0.16) {\n" +
+            "            rgb = mix(rgb, vec3(0.15, 1.0, 0.25), 0.85);\n" +
+            "        }\n" +
+            "    }\n" +
+            "    if (uShowZebras == 1) {\n" +
+            "        float y = lumaOf(rgb);\n" +
+            "        if (y >= 0.94) {\n" +
+            "            float stripe = mod(floor((gl_FragCoord.x + gl_FragCoord.y) * 0.14), 2.0);\n" +
+            "            if (stripe < 1.0) {\n" +
+            "                rgb = vec3(1.0, 0.18, 0.18);\n" +
+            "            }\n" +
+            "        }\n" +
             "    }\n" +
             "    gl_FragColor = vec4(rgb, 1.0);\n" +
             "}\n";
@@ -105,6 +171,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
     private final FloatBuffer vertexBuf;
     private final FloatBuffer texCoordBuf;
     private final ByteBuffer thumbBuffer;
+    private final int[] histBins = new int[GridOverlayView.HIST_BINS];
 
     private final float[] texMatrix = new float[16];
     private final float[] identityMatrix = new float[16];
@@ -129,23 +196,39 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
     private int mainProgram;
     private int mainPosLoc;
     private int mainTexLoc;
+    private int mainTexSamplerLoc;
     private int mainPosMatLoc;
     private int mainTexMatLoc;
     private int mainZoomLoc;
     private int mainShiftLoc;
+    private int mainMirrorLoc;
     private int mainColorModeLoc;
+    private int mainLutTexLoc;
+    private int mainLutEnabledLoc;
+    private int mainLutSizeLoc;
+    private int mainLutStrengthLoc;
+    private int mainShowZebrasLoc;
+    private int mainShowPeakingLoc;
 
     private int lumaProgram;
     private int lumaPosLoc;
     private int lumaTexLoc;
+    private int lumaTexSamplerLoc;
     private int lumaPosMatLoc;
     private int lumaTexMatLoc;
     private int lumaZoomLoc;
     private int lumaShiftLoc;
+    private int lumaMirrorLoc;
 
     private int oesTexId = 0;
     private int thumbFbo = 0;
     private int thumbTexId = 0;
+    private int lutTexId = 0;
+    private int lutSize = 0;
+    private boolean lutUploaded = false;
+    private LutLoader.LutData pendingLut = null;
+    private boolean pendingLutClear = false;
+    private final Object lutLock = new Object();
 
     private SurfaceTexture cameraSurfaceTexture;
     private Surface cameraInputSurface;
@@ -153,16 +236,31 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
     private volatile boolean released = false;
     private volatile int previewRotationDeg = 0;
     private volatile int encoderRotationDeg = -90;
+    private volatile int encoderHintDeg = 270;
     private volatile boolean encoderActive = false;
+    private volatile boolean encoderPaused = false;
     private volatile int colorMode = COLOR_STD;
+    private volatile float lutStrength = 1.0f;
+    private volatile boolean lutBake = true;
+    private volatile boolean showZebras = false;
+    private volatile boolean showPeaking = false;
+    private volatile boolean showHistogram = false;
+    private volatile boolean mirrorPreviewX = false;
+    private volatile boolean mirrorEncoder = false;
     private volatile String lastTexMatrixStr = "pending";
 
     interface ShiftListener {
         void onStabilizerShift(float shiftU, float shiftV);
     }
 
+    interface HistogramListener {
+        void onHistogram(int[] bins, int maxVal);
+    }
+
     private ShiftListener shiftListener;
+    private HistogramListener histogramListener;
     private long lastUiNotifyMs = 0L;
+    private long lastHistNotifyMs = 0L;
 
     GlVideoPipeline() {
         vertexBuf = ByteBuffer.allocateDirect(FULL_QUAD_VERTICES.length * 4)
@@ -184,6 +282,10 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
 
     void setShiftListener(ShiftListener listener) {
         this.shiftListener = listener;
+    }
+
+    void setHistogramListener(HistogramListener listener) {
+        this.histogramListener = listener;
     }
 
     void setStabilizerMode(final int mode) {
@@ -215,6 +317,50 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         return colorMode;
     }
 
+    void setLut(LutLoader.LutData lut) {
+        synchronized (lutLock) {
+            if (lut == null) {
+                pendingLut = null;
+                pendingLutClear = true;
+            } else {
+                pendingLut = lut;
+                pendingLutClear = false;
+            }
+        }
+    }
+
+    void setLutStrength(float strength01) {
+        this.lutStrength = Math.max(0f, Math.min(1f, strength01));
+    }
+
+    void setLutBake(boolean bake) {
+        this.lutBake = bake;
+    }
+
+    void setShowZebras(boolean show) {
+        this.showZebras = show;
+    }
+
+    void setShowPeaking(boolean show) {
+        this.showPeaking = show;
+    }
+
+    void setShowHistogram(boolean show) {
+        this.showHistogram = show;
+    }
+
+    void setMirrorPreview(boolean mirror) {
+        this.mirrorPreviewX = mirror;
+    }
+
+    void setMirrorEncoder(boolean mirror) {
+        this.mirrorEncoder = mirror;
+    }
+
+    void setEncoderPaused(boolean paused) {
+        this.encoderPaused = paused;
+    }
+
     static String colorModeLabel(int mode) {
         switch (mode) {
             case COLOR_FLAT:
@@ -240,8 +386,8 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         }
     }
 
-    int getPreviewRotation() {
-        return previewRotationDeg;
+    void resetDiagnostics() {
+        lastTexMatrixStr = "pending";
     }
 
     String getDiagnostics() {
@@ -250,7 +396,14 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
                 + "TexMat  : " + lastTexMatrixStr;
     }
 
-    void attachEncoderSurface(final Surface surface, final int width, final int height, final int rotDeg) {
+    void attachEncoderSurface(
+            final Surface surface,
+            final int width,
+            final int height,
+            final int rotDeg,
+            final int hintDeg,
+            final boolean mirrorSave
+    ) {
         if (glHandler == null) {
             return;
         }
@@ -266,7 +419,10 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
                         encoderWidth = Math.max(1, width);
                         encoderHeight = Math.max(1, height);
                         encoderRotationDeg = rotDeg;
+                        encoderHintDeg = hintDeg;
+                        mirrorEncoder = mirrorSave;
                         Matrix.setRotateM(encoderRotMatrix, 0, rotDeg, 0f, 0f, 1f);
+                        encoderPaused = false;
                         encoderActive = true;
                         stabilizer.reset();
                     }
@@ -278,9 +434,6 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         awaitLatch(latch, 1500);
     }
 
-    /**
-     * Initializes EGL context, shaders, FBO, and camera input SurfaceTexture on a dedicated GL thread.
-     */
     Surface start(final int captureW, final int captureH) {
         released = false;
         glThread = new HandlerThread("J7GlPipe");
@@ -376,6 +529,7 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
 
     void detachEncoderSurfaceSync() {
         encoderActive = false;
+        encoderPaused = false;
         if (glHandler == null) {
             return;
         }
@@ -445,10 +599,11 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
             return;
         }
 
-        // Make pbuffer current first so updateTexImage always has a valid context
         if (!EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)) {
             return;
         }
+
+        syncPendingLut();
 
         try {
             cameraSurfaceTexture.updateTexImage();
@@ -458,23 +613,27 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         cameraSurfaceTexture.getTransformMatrix(texMatrix);
         if ("pending".equals(lastTexMatrixStr)) {
             lastTexMatrixStr = String.format(
-                    java.util.Locale.US,
+                    Locale.US,
                     "[%.2f,%.2f,%.2f,%.2f | %.2f,%.2f,%.2f,%.2f]",
                     texMatrix[0], texMatrix[1], texMatrix[4], texMatrix[5],
                     texMatrix[12], texMatrix[13], texMatrix[14], texMatrix[15]
             );
         }
         long timestampNs = cameraSurfaceTexture.getTimestamp();
+        long now = System.currentTimeMillis();
 
-        // 1. Optical motion estimation on tiny 64x36 GPU luma thumbnail
-        if (stabilizer.getMode() != OpticalStabilizer.MODE_OFF) {
+        boolean needStab = stabilizer.getMode() != OpticalStabilizer.MODE_OFF;
+        boolean needHist = showHistogram && histogramListener != null && (now - lastHistNotifyMs >= 180L);
+
+        // 1. Optical motion estimation (and/or live histogram) on tiny 36x64 GPU luma thumbnail
+        if (needStab || needHist) {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, thumbFbo);
             GLES20.glViewport(0, 0, OpticalStabilizer.THUMB_W, OpticalStabilizer.THUMB_H);
             drawQuad(
                     lumaProgram, lumaPosLoc, lumaTexLoc,
-                    lumaPosMatLoc, lumaTexMatLoc, lumaZoomLoc, lumaShiftLoc,
-                    -1, COLOR_STD,
-                    identityMatrix, 1.0f, 0.0f, 0.0f
+                    lumaPosMatLoc, lumaTexMatLoc, lumaZoomLoc, lumaShiftLoc, lumaMirrorLoc,
+                    false, false, false, false,
+                    identityMatrix, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f
             );
             thumbBuffer.position(0);
             GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4);
@@ -483,49 +642,122 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
                     GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, thumbBuffer
             );
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-            stabilizer.processThumbnail(thumbBuffer);
+            if (needStab) {
+                stabilizer.processThumbnail(thumbBuffer);
+            }
+            if (needHist) {
+                lastHistNotifyMs = now;
+                computeAndDispatchHistogram(thumbBuffer);
+            }
         }
 
         float zoom = stabilizer.getZoom();
         float shiftU = stabilizer.getShiftU();
         float shiftV = stabilizer.getShiftV();
 
-        // 2. Render stabilized frame to hardware MediaCodec encoder surface (1920x1080 exact 1:1)
-        if (encoderActive && encoderEglSurface != EGL14.EGL_NO_SURFACE) {
+        // 2. Render clean stabilized frame to MediaCodec encoder surface (NEVER zebras/peaking!)
+        if (encoderActive && !encoderPaused && encoderEglSurface != EGL14.EGL_NO_SURFACE) {
             if (EGL14.eglMakeCurrent(eglDisplay, encoderEglSurface, encoderEglSurface, eglContext)) {
                 GLES20.glViewport(0, 0, encoderWidth, encoderHeight);
+                float encMirX = 1.0f;
+                float encMirY = 1.0f;
+                if (mirrorEncoder) {
+                    if (encoderHintDeg == 90 || encoderHintDeg == 270) {
+                        encMirY = -1.0f; // portrait: horizontal axis is encoder Y
+                    } else {
+                        encMirX = -1.0f; // landscape: horizontal axis is encoder X
+                    }
+                }
                 drawQuad(
                         mainProgram, mainPosLoc, mainTexLoc,
-                        mainPosMatLoc, mainTexMatLoc, mainZoomLoc, mainShiftLoc,
-                        mainColorModeLoc, colorMode,
-                        encoderRotMatrix, zoom, shiftU, shiftV
+                        mainPosMatLoc, mainTexMatLoc, mainZoomLoc, mainShiftLoc, mainMirrorLoc,
+                        true, lutUploaded && lutBake, false, false,
+                        encoderRotMatrix, zoom, shiftU, shiftV, encMirX, encMirY
                 );
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, timestampNs);
                 EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface);
             }
         }
 
-        // 3. Render exact same stabilized frame to portrait SurfaceView preview
+        // 3. Render preview (with optional LUT preview, zebras, peaking, selfie mirror)
         if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
             if (EGL14.eglMakeCurrent(eglDisplay, previewEglSurface, previewEglSurface, eglContext)) {
                 GLES20.glViewport(0, 0, previewWidth, previewHeight);
                 drawQuad(
                         mainProgram, mainPosLoc, mainTexLoc,
-                        mainPosMatLoc, mainTexMatLoc, mainZoomLoc, mainShiftLoc,
-                        mainColorModeLoc, colorMode,
-                        previewRotMatrix, zoom, shiftU, shiftV
+                        mainPosMatLoc, mainTexMatLoc, mainZoomLoc, mainShiftLoc, mainMirrorLoc,
+                        true, lutUploaded, showZebras, showPeaking,
+                        previewRotMatrix, zoom, shiftU, shiftV,
+                        mirrorPreviewX ? -1.0f : 1.0f, 1.0f
                 );
                 EGL14.eglSwapBuffers(eglDisplay, previewEglSurface);
             }
         }
 
-        // Throttle live UI readout updates (~5 Hz)
-        if (shiftListener != null) {
-            long now = System.currentTimeMillis();
-            if (now - lastUiNotifyMs > 200) {
-                lastUiNotifyMs = now;
-                shiftListener.onStabilizerShift(shiftU, shiftV);
+        // Throttle stabilizer UI readout updates (~5 Hz)
+        if (shiftListener != null && now - lastUiNotifyMs > 200) {
+            lastUiNotifyMs = now;
+            shiftListener.onStabilizerShift(shiftU, shiftV);
+        }
+    }
+
+    private void computeAndDispatchHistogram(ByteBuffer rgba) {
+        for (int i = 0; i < GridOverlayView.HIST_BINS; i++) {
+            histBins[i] = 0;
+        }
+        int totalPx = OpticalStabilizer.THUMB_W * OpticalStabilizer.THUMB_H;
+        for (int i = 0; i < totalPx; i++) {
+            int luma = rgba.get(i * 4) & 0xFF;
+            int bin = luma >>> 3; // 0..255 -> 0..31
+            histBins[bin]++;
+        }
+        int maxVal = 1;
+        for (int i = 0; i < GridOverlayView.HIST_BINS; i++) {
+            if (histBins[i] > maxVal) {
+                maxVal = histBins[i];
             }
+        }
+        HistogramListener l = histogramListener;
+        if (l != null) {
+            l.onHistogram(histBins, maxVal);
+        }
+    }
+
+    private void syncPendingLut() {
+        LutLoader.LutData upload = null;
+        boolean clear = false;
+        synchronized (lutLock) {
+            if (pendingLutClear) {
+                clear = true;
+                pendingLutClear = false;
+            } else if (pendingLut != null) {
+                upload = pendingLut;
+                pendingLut = null;
+            }
+        }
+        if (clear) {
+            lutUploaded = false;
+            lutSize = 0;
+        }
+        if (upload != null) {
+            if (lutTexId == 0) {
+                int[] t = new int[1];
+                GLES20.glGenTextures(1, t, 0);
+                lutTexId = t[0];
+            }
+            upload.atlasRgba.position(0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                    upload.atlasWidth(), upload.atlasHeight(), 0,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, upload.atlasRgba
+            );
+            lutSize = upload.size;
+            lutUploaded = true;
         }
     }
 
@@ -537,16 +769,22 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
             int texMatLoc,
             int zoomLoc,
             int shiftLoc,
-            int colorModeLoc,
-            int modeValue,
+            int mirrorLoc,
+            boolean isMain,
+            boolean useLut,
+            boolean zebras,
+            boolean peaking,
             float[] posMatrix,
             float zoom,
             float shiftU,
-            float shiftV
+            float shiftV,
+            float mirrorX,
+            float mirrorY
     ) {
         GLES20.glUseProgram(program);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
+        GLES20.glUniform1i(isMain ? mainTexSamplerLoc : lumaTexSamplerLoc, 0);
 
         vertexBuf.position(0);
         GLES20.glEnableVertexAttribArray(posLoc);
@@ -560,8 +798,24 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glUniformMatrix4fv(texMatLoc, 1, false, texMatrix, 0);
         GLES20.glUniform1f(zoomLoc, zoom);
         GLES20.glUniform2f(shiftLoc, shiftU, shiftV);
-        if (colorModeLoc >= 0) {
-            GLES20.glUniform1i(colorModeLoc, modeValue);
+        GLES20.glUniform2f(mirrorLoc, mirrorX, mirrorY);
+
+        if (isMain) {
+            GLES20.glUniform1i(mainColorModeLoc, colorMode);
+            if (useLut && lutTexId != 0 && lutSize > 1) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId);
+                GLES20.glUniform1i(mainLutTexLoc, 1);
+                GLES20.glUniform1i(mainLutEnabledLoc, 1);
+                GLES20.glUniform1f(mainLutSizeLoc, (float) lutSize);
+                GLES20.glUniform1f(mainLutStrengthLoc, lutStrength);
+            } else {
+                GLES20.glUniform1i(mainLutEnabledLoc, 0);
+                GLES20.glUniform1f(mainLutSizeLoc, 2.0f);
+                GLES20.glUniform1f(mainLutStrengthLoc, 0.0f);
+            }
+            GLES20.glUniform1i(mainShowZebrasLoc, zebras ? 1 : 0);
+            GLES20.glUniform1i(mainShowPeakingLoc, peaking ? 1 : 0);
         }
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
@@ -621,21 +875,30 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         mainProgram = linkProgram(VERTEX_SHADER, FRAGMENT_SHADER);
         mainPosLoc = GLES20.glGetAttribLocation(mainProgram, "aPosition");
         mainTexLoc = GLES20.glGetAttribLocation(mainProgram, "aTexCoord");
+        mainTexSamplerLoc = GLES20.glGetUniformLocation(mainProgram, "sTexture");
         mainPosMatLoc = GLES20.glGetUniformLocation(mainProgram, "uPosMatrix");
         mainTexMatLoc = GLES20.glGetUniformLocation(mainProgram, "uTexMatrix");
         mainZoomLoc = GLES20.glGetUniformLocation(mainProgram, "uZoom");
         mainShiftLoc = GLES20.glGetUniformLocation(mainProgram, "uShift");
+        mainMirrorLoc = GLES20.glGetUniformLocation(mainProgram, "uMirror");
         mainColorModeLoc = GLES20.glGetUniformLocation(mainProgram, "uColorMode");
+        mainLutTexLoc = GLES20.glGetUniformLocation(mainProgram, "uLutTex");
+        mainLutEnabledLoc = GLES20.glGetUniformLocation(mainProgram, "uLutEnabled");
+        mainLutSizeLoc = GLES20.glGetUniformLocation(mainProgram, "uLutSize");
+        mainLutStrengthLoc = GLES20.glGetUniformLocation(mainProgram, "uLutStrength");
+        mainShowZebrasLoc = GLES20.glGetUniformLocation(mainProgram, "uShowZebras");
+        mainShowPeakingLoc = GLES20.glGetUniformLocation(mainProgram, "uShowPeaking");
 
         lumaProgram = linkProgram(VERTEX_SHADER, LUMA_FRAGMENT_SHADER);
         lumaPosLoc = GLES20.glGetAttribLocation(lumaProgram, "aPosition");
         lumaTexLoc = GLES20.glGetAttribLocation(lumaProgram, "aTexCoord");
+        lumaTexSamplerLoc = GLES20.glGetUniformLocation(lumaProgram, "sTexture");
         lumaPosMatLoc = GLES20.glGetUniformLocation(lumaProgram, "uPosMatrix");
         lumaTexMatLoc = GLES20.glGetUniformLocation(lumaProgram, "uTexMatrix");
         lumaZoomLoc = GLES20.glGetUniformLocation(lumaProgram, "uZoom");
         lumaShiftLoc = GLES20.glGetUniformLocation(lumaProgram, "uShift");
+        lumaMirrorLoc = GLES20.glGetUniformLocation(lumaProgram, "uMirror");
 
-        // External OES texture for zero-copy Camera2 input
         int[] texIds = new int[2];
         GLES20.glGenTextures(2, texIds, 0);
         oesTexId = texIds[0];
@@ -645,7 +908,6 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
 
-        // Offscreen 64x36 RGBA FBO for fast optical motion estimation
         thumbTexId = texIds[1];
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, thumbTexId);
         GLES20.glTexImage2D(
@@ -713,6 +975,11 @@ final class GlVideoPipeline implements SurfaceTexture.OnFrameAvailableListener {
                 GLES20.glDeleteTextures(2, new int[]{oesTexId, thumbTexId}, 0);
                 oesTexId = 0;
                 thumbTexId = 0;
+            }
+            if (lutTexId != 0) {
+                GLES20.glDeleteTextures(1, new int[]{lutTexId}, 0);
+                lutTexId = 0;
+                lutUploaded = false;
             }
             if (mainProgram != 0) {
                 GLES20.glDeleteProgram(mainProgram);
